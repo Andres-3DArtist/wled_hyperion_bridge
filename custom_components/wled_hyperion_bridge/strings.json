@@ -73,7 +73,7 @@
     "step": {
       "init": {
         "title": "Manage {bridge}",
-        "description": "Add or remove WLED devices, configure Hyperion output control or realtime access.",
+        "description": "Add or remove WLED devices, configure Hyperion output control, an external Hyperion endpoint or realtime access.",
         "data": {
           "action": "Action"
         }
@@ -97,6 +97,17 @@
       "hyperion": {
         "title": "Hyperion output for {bridge}",
         "description": "Optional. Leave the host empty to remove Hyperion control (bridge stays WLED-only).",
+        "data": {
+          "host": "Hyperion host",
+          "port": "Hyperion JSON port",
+          "token": "API token (if required)",
+          "all_instances": "All instances",
+          "instance": "Instance"
+        }
+      },
+      "external_hyperion": {
+        "title": "External Hyperion for {bridge}",
+        "description": "Optional. Hyperion on another machine, for example a gaming PC. The bridge mutes it when ON and enables it when OFF. Leave the host empty to remove it. It can be saved while the PC is off; the integration retries when it is reachable.",
         "data": {
           "host": "Hyperion host",
           "port": "Hyperion JSON port",

@@ -30,6 +30,10 @@ async def async_get_config_entry_diagnostics(
             coordinator.hyperion_config, TO_REDACT
         ),
         "hyperion_state": coordinator.hyperion_state,
+        "external_hyperion": diag.async_redact_data(
+            coordinator.external_hyperion_config, TO_REDACT
+        ),
+        "external_hyperion_state": coordinator.external_hyperion_state,
         "last_update_success": coordinator.last_update_success,
         "sync_enabled": coordinator.sync_enabled,
         "off_behavior": coordinator.off_behavior,

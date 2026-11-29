@@ -71,7 +71,7 @@ For each WLED device, enter:
 
 The bridge switch attributes include the current `wled_devices` list with each WLED id, name, host, and port, the configured `off_behavior`, plus an `unreachable` list when some devices fail to respond. `external_error` reports why an external release could not disable Hyperion.
 
-Manage members later from **Settings > Devices & services > WLED Hyperion Bridge > Configure**: add a WLED device, remove existing ones (at least one device must remain), configure Hyperion output control, or configure realtime access when off.
+Manage members later from **Settings > Devices & services > WLED Hyperion Bridge > Configure**: add a WLED device, remove existing ones (at least one device must remain), configure Hyperion output control, an external Hyperion endpoint, or realtime access when off.
 
 ## Hyperion Output Control (Optional)
 
@@ -91,14 +91,26 @@ If another realtime source should take over when the bridge is off (Hyperion on 
 
 1. Blocks realtime and restores the saved WLED state.
 2. Disables the linked Hyperion `LEDDEVICE` output, reading its state first.
-3. Sets `lor` back to `0` so the external source can stream.
+3. Enables the external Hyperion endpoint if one is configured.
+4. Sets `lor` back to `0` so the external source can stream.
 
-If Hyperion cannot be reached or disabled, the bridge falls back to locking WLED (`lor: 2`) and exposes the reason in the switch's `external_error` attribute and the log. This prevents two realtime sources from fighting silently.
+### External Hyperion (PC)
 
-- Only one realtime source should stream at a time. Stop the external sender before turning the bridge back on.
+To let the integration mute and enable Hyperion on another machine automatically, configure **Configure > External Hyperion (PC)** with its host, JSON port (`19444`), optional token, and instance. It can be saved while the PC is off; the integration retries at runtime.
+
+When configured:
+
+- **Bridge ON** mutes the external output before enabling the RPi output.
+- **Bridge OFF** disables the RPi, restores WLED, enables the external output, then sets `lor=0`.
+- Polling re-asserts the selected source if the other output changes later (within about 30 seconds).
+
+If the external host is unreachable when turning **on**, the PC is assumed off and the RPi proceeds. If it is unreachable when turning **off**, WLED is released so the PC can start later. Authentication or API errors fall back to locking WLED and are visible in `external_error` and the `external_hyperion` switch attributes.
+
+- The integration can only mute endpoints it can reach. Allow the Hyperion JSON API on port `19444` through the PC firewall and use the same token as in Hyperion.
+- Only one realtime source should stream at a time. The integration manages the two configured endpoints, not arbitrary senders.
 - Hyperion LED output is per instance. If several bridges share one instance, releasing one disables the output for all of them.
 - In `external` mode the switch is off while WLED is open to realtime; this is intentional.
-- If the Hyperion server restarts while the bridge is off in `external` mode, check that its LED output stays off; Hyperion may re-enable it at startup.
+- If a Hyperion server restarts, it may re-enable its output; polling re-asserts the selected source on the next cycle.
 
 Brand assets are included at `custom_components/wled_hyperion_bridge/brand/icon.png` for Home Assistant 2026.3+ and HACS.
 

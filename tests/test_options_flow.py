@@ -13,9 +13,11 @@ import pytest
 from custom_components.wled_hyperion_bridge.config_flow import (
     WLEDHyperionBridgeConfigFlow,
     WLEDHyperionBridgeOptionsFlow,
+    _update_bridge_external_hyperion_and_schedule_reload,
     _update_bridge_off_behavior_and_schedule_reload,
 )
 from custom_components.wled_hyperion_bridge.const import (
+    CONF_EXTERNAL_HYPERION,
     CONF_OFF_BEHAVIOR,
     DEFAULT_OFF_BEHAVIOR,
     OFF_BEHAVIOR_EXTERNAL,
@@ -138,9 +140,48 @@ async def test_options_flow_behavior_step_and_persist() -> None:
     assert form["type"] == "form"
     assert form["step_id"] == "behavior"
 
-    result = await flow.async_step_behavior(
-        {"off_behavior": OFF_BEHAVIOR_EXTERNAL}
-    )
+    result = await flow.async_step_behavior({"off_behavior": OFF_BEHAVIOR_EXTERNAL})
     assert result["type"] == "create_entry"
     assert hass.config_entries.updated_data is not None
     assert hass.config_entries.updated_data[CONF_OFF_BEHAVIOR] == OFF_BEHAVIOR_EXTERNAL
+
+
+async def test_options_flow_external_hyperion_step() -> None:
+    """The menu opens the external Hyperion step."""
+    entry = FakeEntry()
+    entry.data = {}
+    flow = WLEDHyperionBridgeOptionsFlow()
+    flow._config_entry = entry
+    flow.async_show_form = lambda **kwargs: {"type": "form", **kwargs}
+
+    form = await flow.async_step_init({"action": "external_hyperion"})
+
+    assert form["type"] == "form"
+    assert form["step_id"] == "external_hyperion"
+
+
+def test_external_hyperion_is_persisted_and_removed() -> None:
+    """The external endpoint can be saved and removed."""
+    entry = FakeEntry()
+    entry.data = {}
+    hass = FakeHass()
+    config = {
+        "host": "192.168.1.50",
+        "port": 19444,
+        "token": None,
+        "all_instances": False,
+        "instance": 0,
+        "instances": [0],
+    }
+
+    _update_bridge_external_hyperion_and_schedule_reload(hass, entry, config)
+
+    assert hass.config_entries.updated_data is not None
+    assert hass.config_entries.updated_data[CONF_EXTERNAL_HYPERION] == config
+    assert len(hass.tasks) == 1
+
+    entry.data = hass.config_entries.updated_data
+    _update_bridge_external_hyperion_and_schedule_reload(hass, entry, None)
+
+    assert hass.config_entries.updated_data is not None
+    assert CONF_EXTERNAL_HYPERION not in hass.config_entries.updated_data

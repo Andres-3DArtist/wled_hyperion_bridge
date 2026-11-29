@@ -13,7 +13,12 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import CONF_AREA_ID, DEFAULT_NAME, DOMAIN
+from .const import (
+    CONF_AREA_ID,
+    DEFAULT_NAME,
+    DOMAIN,
+    OFF_BEHAVIOR_EXTERNAL,
+)
 from .coordinator import WLEDHyperionBridgeCoordinator
 
 
@@ -72,6 +77,15 @@ class HyperionSyncSwitch(
         return self.coordinator.sync_enabled
 
     @property
+    def _mode(self) -> str:
+        """Return the active source mode."""
+        if self.coordinator.sync_enabled:
+            return "rpi"
+        if self.coordinator.off_behavior == OFF_BEHAVIOR_EXTERNAL:
+            return "external"
+        return "off"
+
+    @property
     def available(self) -> bool:
         """Return entity availability."""
         return self.coordinator.last_update_success
@@ -89,6 +103,19 @@ class HyperionSyncSwitch(
                 "instances": instances or "all",
                 "reachable": self.coordinator.hyperion_state.get("reachable"),
                 "led_enabled": self.coordinator.hyperion_state.get("led"),
+                "error": self.coordinator.hyperion_state.get("error"),
+            }
+        external_hyperion_attrs: dict[str, Any] | None = None
+        if self.coordinator.external_hyperion_config is not None:
+            config = self.coordinator.external_hyperion_config
+            instances = config.get("instances") or []
+            external_hyperion_attrs = {
+                "host": config.get("host"),
+                "port": config.get("port"),
+                "instances": instances or "all",
+                "reachable": self.coordinator.external_hyperion_state.get("reachable"),
+                "led_enabled": self.coordinator.external_hyperion_state.get("led"),
+                "error": self.coordinator.external_hyperion_state.get("error"),
             }
         return {
             "area_id": self._entry.data.get(CONF_AREA_ID),
@@ -102,6 +129,7 @@ class HyperionSyncSwitch(
                 for device in self.coordinator.devices
             ],
             "wled_count": len(self.coordinator.devices),
+            "mode": self._mode,
             "off_behavior": self.coordinator.off_behavior,
             "external_error": self.coordinator.external_error,
             "snapshot_saved": bool(self.coordinator.saved_snapshots),
@@ -113,6 +141,7 @@ class HyperionSyncSwitch(
                 for device_id in self.coordinator.unreachable
             ],
             "hyperion": hyperion_attrs,
+            "external_hyperion": external_hyperion_attrs,
         }
 
     async def async_turn_on(self, **kwargs: Any) -> None:

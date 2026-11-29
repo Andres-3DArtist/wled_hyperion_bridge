@@ -21,6 +21,7 @@ CONF_HYPERION_PORT = "port"
 CONF_HYPERION_TOKEN = "token"
 CONF_HYPERION_ALL_INSTANCES = "all_instances"
 CONF_HYPERION_INSTANCE = "instance"
+CONF_EXTERNAL_HYPERION = "external_hyperion"
 CONF_OFF_BEHAVIOR = "off_behavior"
 
 DEFAULT_PORT = 80

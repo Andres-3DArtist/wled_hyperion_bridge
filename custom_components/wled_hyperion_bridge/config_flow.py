@@ -20,6 +20,7 @@ from .const import (
     CONF_BRIDGE_NAME,
     CONF_DEVICE_NAME,
     CONF_DEVICES,
+    CONF_EXTERNAL_HYPERION,
     CONF_HOST,
     CONF_HYPERION,
     CONF_HYPERION_ALL_INSTANCES,
@@ -168,7 +169,10 @@ def _behavior_schema(current: str) -> vol.Schema:
 
 
 async def validate_hyperion(
-    hass: HomeAssistant, data: dict[str, Any]
+    hass: HomeAssistant,
+    data: dict[str, Any],
+    *,
+    request_timeout: float = 10.0,
 ) -> dict[str, Any] | None:
     """Validate optional Hyperion config with a live read-only probe.
 
@@ -182,6 +186,7 @@ async def validate_hyperion(
         host=config[CONF_HYPERION_HOST],
         port=config[CONF_HYPERION_PORT],
         token=config[CONF_HYPERION_TOKEN],
+        request_timeout=request_timeout,
     )
     await client.async_read_led_state(config["instances"])
     return config
@@ -440,6 +445,8 @@ class WLEDHyperionBridgeOptionsFlow(config_entries.OptionsFlow):
                 return await self.async_step_remove_device()
             if user_input[CONF_ACTION] == "hyperion":
                 return await self.async_step_hyperion()
+            if user_input[CONF_ACTION] == "external_hyperion":
+                return await self.async_step_external_hyperion()
             if user_input[CONF_ACTION] == "behavior":
                 return await self.async_step_behavior()
             return await self.async_step_add_device()
@@ -453,6 +460,7 @@ class WLEDHyperionBridgeOptionsFlow(config_entries.OptionsFlow):
                             "add_device": "Add a WLED device",
                             "remove_device": "Remove WLED devices",
                             "hyperion": "Hyperion output control",
+                            "external_hyperion": "External Hyperion (PC)",
                             "behavior": "Realtime access when off",
                         }
                     )
@@ -508,6 +516,85 @@ class WLEDHyperionBridgeOptionsFlow(config_entries.OptionsFlow):
 
         return self.async_show_form(
             step_id="hyperion",
+            data_schema=_hyperion_schema(current),
+            errors=errors,
+            description_placeholders={"bridge": self.config_entry.title},
+        )
+
+    async def async_step_external_hyperion(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Configure the optional external Hyperion output (for example a PC)."""
+        errors: dict[str, str] = {}
+        current = self.config_entry.data.get(CONF_EXTERNAL_HYPERION)
+        if not isinstance(current, dict):
+            current = None
+
+        if user_input is not None:
+            if not str(user_input.get(CONF_HYPERION_HOST) or "").strip():
+                _update_bridge_external_hyperion_and_schedule_reload(
+                    self.hass, self.config_entry, None
+                )
+                return self.async_create_entry(title="", data={})
+
+            try:
+                config = await validate_hyperion(
+                    self.hass, user_input, request_timeout=3.0
+                )
+            except HyperionConnectionError:
+                # The PC may be off while configuring. Save the normalized
+                # config and let the coordinator retry at runtime.
+                try:
+                    config = normalize_hyperion_config(user_input)
+                except ValueError as err:
+                    code = str(err) or "unknown"
+                    if code == "invalid_host":
+                        errors[CONF_HYPERION_HOST] = "invalid_host"
+                    elif code == "invalid_port":
+                        errors[CONF_HYPERION_PORT] = "invalid_port"
+                    elif code == "invalid_instance":
+                        errors[CONF_HYPERION_INSTANCE] = "invalid_hyperion_instance"
+                    else:
+                        errors["base"] = "unknown"
+                else:
+                    _LOGGER.info(
+                        "External Hyperion is not reachable; saving config for "
+                        "runtime retry"
+                    )
+                    _update_bridge_external_hyperion_and_schedule_reload(
+                        self.hass, self.config_entry, config
+                    )
+                    return self.async_create_entry(title="", data={})
+            except ValueError as err:
+                code = str(err) or "unknown"
+                if code == "invalid_host":
+                    errors[CONF_HYPERION_HOST] = "invalid_host"
+                elif code == "invalid_port":
+                    errors[CONF_HYPERION_PORT] = "invalid_port"
+                elif code == "invalid_instance":
+                    errors[CONF_HYPERION_INSTANCE] = "invalid_hyperion_instance"
+                else:
+                    errors["base"] = "unknown"
+            except HyperionAuthError:
+                errors["base"] = "hyperion_unauthorized"
+            except HyperionInstanceError:
+                errors[CONF_HYPERION_INSTANCE] = "invalid_hyperion_instance"
+            except HyperionAPIError:
+                _LOGGER.exception(
+                    "Unexpected Hyperion error validating external output"
+                )
+                errors["base"] = "hyperion_error"
+            except Exception:
+                _LOGGER.exception("Unexpected error validating external Hyperion")
+                errors["base"] = "unknown"
+            else:
+                _update_bridge_external_hyperion_and_schedule_reload(
+                    self.hass, self.config_entry, config
+                )
+                return self.async_create_entry(title="", data={})
+
+        return self.async_show_form(
+            step_id="external_hyperion",
             data_schema=_hyperion_schema(current),
             errors=errors,
             description_placeholders={"bridge": self.config_entry.title},
@@ -657,6 +744,21 @@ def _update_bridge_hyperion_and_schedule_reload(
         data.pop(CONF_HYPERION, None)
     else:
         data[CONF_HYPERION] = hyperion
+    hass.config_entries.async_update_entry(entry, data=data)
+    hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
+
+
+def _update_bridge_external_hyperion_and_schedule_reload(
+    hass: HomeAssistant,
+    entry: config_entries.ConfigEntry,
+    external_hyperion: dict[str, Any] | None,
+) -> None:
+    """Persist the external Hyperion endpoint and schedule a reload."""
+    data = dict(entry.data)
+    if external_hyperion is None:
+        data.pop(CONF_EXTERNAL_HYPERION, None)
+    else:
+        data[CONF_EXTERNAL_HYPERION] = external_hyperion
     hass.config_entries.async_update_entry(entry, data=data)
     hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
 

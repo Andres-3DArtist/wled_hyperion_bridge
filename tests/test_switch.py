@@ -25,6 +25,9 @@ def test_switch_reports_off_behavior_and_external_error() -> None:
         unreachable={},
         hyperion_config=None,
         hyperion_state={"reachable": None, "led": {}},
+        external_hyperion_config=None,
+        external_hyperion_state={"reachable": None, "led": {}},
+        sync_enabled=False,
         off_behavior=OFF_BEHAVIOR_EXTERNAL,
         external_error="Hyperion down",
     )
@@ -32,5 +35,6 @@ def test_switch_reports_off_behavior_and_external_error() -> None:
     switch = HyperionSyncSwitch(object(), coordinator, FakeEntry())  # type: ignore[arg-type]
 
     attributes = switch.extra_state_attributes
+    assert attributes["mode"] == "external"
     assert attributes["off_behavior"] == OFF_BEHAVIOR_EXTERNAL
     assert attributes["external_error"] == "Hyperion down"

@@ -37,10 +37,7 @@ class FakeClient:
         self.posts.append(dict(payload))
         if (
             self.fail_on_post
-            or (
-                self.fail_on_lor is not None
-                and payload.get("lor") == self.fail_on_lor
-            )
+            or (self.fail_on_lor is not None and payload.get("lor") == self.fail_on_lor)
             or (self.fail_on_restore and "bri" in payload)
         ):
             raise WLEDConnectionError("boom")
@@ -137,6 +134,8 @@ def _coordinator(
     devices=None,
     hyperion=None,
     hyperion_config=None,
+    external_hyperion=None,
+    external_hyperion_config=None,
     off_behavior=None,
 ):
     kwargs: dict[str, Any] = {
@@ -148,6 +147,8 @@ def _coordinator(
         "update_interval": None,
         "hyperion": hyperion,
         "hyperion_config": hyperion_config,
+        "external_hyperion": external_hyperion,
+        "external_hyperion_config": external_hyperion_config,
     }
     if off_behavior is not None:
         kwargs["off_behavior"] = off_behavior
@@ -567,3 +568,208 @@ async def test_external_off_restore_failure_rolls_back_partial_hyperion() -> Non
     assert hyperion.ensure_calls[-1] == [0, 1]
     assert hyperion.led == {0: True, 1: True}
     assert clients[0].posts[-1] == {"lor": 0}
+
+
+async def test_enable_mutes_external_hyperion() -> None:
+    """Bridge ON disables the external Hyperion output before the RPi."""
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    managed = FakeHyperion(led={0: True})
+    external = FakeHyperion(led={0: True})
+    coord = _coordinator(
+        clients,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        hyperion=managed,
+        hyperion_config=_hyperion_config(),
+        external_hyperion=external,
+        external_hyperion_config=_hyperion_config(),
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+
+    await coord.async_set_sync_enabled(True)
+
+    assert coord.sync_enabled is True
+    assert external.led == {0: False}
+    assert external.disable_calls == [[0]]
+    assert managed.ensure_calls == [[0]]
+    assert clients[0].posts == [{"lor": 0}]
+    assert coord.external_hyperion_state["reachable"] is True
+
+
+async def test_external_off_disables_managed_and_enables_external() -> None:
+    """Bridge OFF disables the RPi and enables Hyperion on the PC."""
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    managed = FakeHyperion(led={0: True})
+    external = FakeHyperion(led={0: False})
+    coord = _coordinator(
+        clients,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        hyperion=managed,
+        hyperion_config=_hyperion_config(),
+        external_hyperion=external,
+        external_hyperion_config=_hyperion_config(),
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+
+    await coord.async_set_sync_enabled(True)
+    await coord.async_set_sync_enabled(False)
+
+    assert coord.sync_enabled is False
+    assert managed.led == {0: False}
+    assert external.led == {0: True}
+    assert external.ensure_calls == [[0]]
+    assert clients[0].posts[-1] == {"lor": 0}
+    assert coord.external_error is None
+
+
+async def test_enable_aborts_when_external_cannot_be_muted() -> None:
+    """A reachable external Hyperion that cannot be muted blocks bridge ON."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.wled_hyperion_bridge.hyperion import HyperionAuthError
+
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    managed = FakeHyperion(led={0: True})
+    external = FakeHyperion(led={0: True}, error=HyperionAuthError("denied"))
+    coord = _coordinator(
+        clients,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        hyperion=managed,
+        hyperion_config=_hyperion_config(),
+        external_hyperion=external,
+        external_hyperion_config=_hyperion_config(),
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+
+    with pytest.raises(HomeAssistantError, match="External Hyperion"):
+        await coord.async_set_sync_enabled(True)
+
+    assert coord.sync_enabled is False
+    assert coord.external_error is not None
+    assert "denied" in coord.external_error
+    assert clients[0].posts == []
+    assert managed.ensure_calls == []
+
+
+async def test_enable_continues_when_external_unreachable() -> None:
+    """An off PC does not block the RPi mode."""
+    from custom_components.wled_hyperion_bridge.hyperion import (
+        HyperionConnectionError,
+    )
+
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    managed = FakeHyperion(led={0: True})
+    external = FakeHyperion(error=HyperionConnectionError("off"))
+    coord = _coordinator(
+        clients,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        hyperion=managed,
+        hyperion_config=_hyperion_config(),
+        external_hyperion=external,
+        external_hyperion_config=_hyperion_config(),
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+
+    await coord.async_set_sync_enabled(True)
+
+    assert coord.sync_enabled is True
+    assert clients[0].posts == [{"lor": 0}]
+    assert coord.external_hyperion_state["reachable"] is False
+    assert coord.external_error is None
+
+
+async def test_external_off_releases_when_external_unreachable() -> None:
+    """An off PC still lets WLED be released for it to start later."""
+    from custom_components.wled_hyperion_bridge.hyperion import (
+        HyperionConnectionError,
+    )
+
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    managed = FakeHyperion(led={0: True})
+    external = FakeHyperion(error=HyperionConnectionError("off"))
+    coord = _coordinator(
+        clients,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        hyperion=managed,
+        hyperion_config=_hyperion_config(),
+        external_hyperion=external,
+        external_hyperion_config=_hyperion_config(),
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+
+    await coord.async_set_sync_enabled(True)
+    await coord.async_set_sync_enabled(False)
+
+    assert coord.sync_enabled is False
+    assert managed.led == {0: False}
+    assert clients[0].posts[-1] == {"lor": 0}
+    assert coord.external_error is None
+    assert coord.external_hyperion_state["reachable"] is False
+
+
+async def test_external_off_keeps_lock_when_external_fails() -> None:
+    """A reachable but failing external output does not release WLED."""
+    from custom_components.wled_hyperion_bridge.hyperion import HyperionAuthError
+
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    managed = FakeHyperion(led={0: True})
+    external = FakeHyperion(led={0: False})
+    coord = _coordinator(
+        clients,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        hyperion=managed,
+        hyperion_config=_hyperion_config(),
+        external_hyperion=external,
+        external_hyperion_config=_hyperion_config(),
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+
+    await coord.async_set_sync_enabled(True)
+    external.error = HyperionAuthError("denied")
+    await coord.async_set_sync_enabled(False)
+
+    assert coord.sync_enabled is False
+    assert coord.external_error is not None
+    assert "denied" in coord.external_error
+    assert clients[0]._state["lor"] == 2
+    assert clients[0].posts[-1] != {"lor": 0}
+
+
+async def test_poll_mutes_external_when_rpi_mode() -> None:
+    """A PC output that starts later is muted while the RPi is selected."""
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 0})]
+    managed = FakeHyperion(led={0: True})
+    external = FakeHyperion(led={0: True})
+    coord = _coordinator(
+        clients,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        hyperion=managed,
+        hyperion_config=_hyperion_config(),
+        external_hyperion=external,
+        external_hyperion_config=_hyperion_config(),
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+    await coord.async_set_sync_enabled(True)
+    external.led[0] = True
+
+    await coord._async_update_data()
+
+    assert external.led == {0: False}
+    assert coord.external_hyperion_state["led"] == {0: False}
+
+
+async def test_poll_enables_external_when_pc_mode() -> None:
+    """PC mode re-enables an external output that was turned off."""
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 0})]
+    external = FakeHyperion(led={0: False})
+    coord = _coordinator(
+        clients,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        external_hyperion=external,
+        external_hyperion_config=_hyperion_config(),
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+
+    await coord._async_update_data()
+
+    assert external.led == {0: True}
+    assert coord.external_hyperion_state["reachable"] is True

@@ -15,6 +15,7 @@ from .api import WLEDClient
 from .const import (
     CONF_AREA_ID,
     CONF_DEVICES,
+    CONF_EXTERNAL_HYPERION,
     CONF_HYPERION,
     CONF_OFF_BEHAVIOR,
     DEFAULT_NAME,
@@ -62,6 +63,37 @@ async def async_migrate_entry(
     return True
 
 
+def _build_hyperion(
+    raw_hyperion: Any,
+    *,
+    bridge_name: str,
+    label: str,
+    request_timeout: float = 10.0,
+) -> tuple[HyperionClient | None, dict[str, Any] | None]:
+    """Build one optional Hyperion client/config pair."""
+    if not isinstance(raw_hyperion, dict) or not raw_hyperion.get("host"):
+        return None, None
+    try:
+        config = normalize_hyperion_config(raw_hyperion)
+    except ValueError as err:
+        _LOGGER.warning(
+            "Ignoring invalid %s Hyperion config for bridge %s: %s",
+            label,
+            bridge_name,
+            err,
+        )
+        return None, None
+    if config is None:
+        return None, None
+    client = HyperionClient(
+        host=config["host"],
+        port=config["port"],
+        token=config["token"],
+        request_timeout=request_timeout,
+    )
+    return client, config
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: WLEDHyperionBridgeConfigEntry
 ) -> bool:
@@ -72,25 +104,17 @@ async def async_setup_entry(
         WLEDClient(session=session, host=device["host"], port=device["port"])
         for device in devices
     ]
-    hyperion_config: dict[str, Any] | None = None
-    hyperion_client: HyperionClient | None = None
-    raw_hyperion = entry.data.get(CONF_HYPERION)
-    if isinstance(raw_hyperion, dict) and raw_hyperion.get("host"):
-        try:
-            hyperion_config = normalize_hyperion_config(raw_hyperion)
-        except ValueError as err:
-            _LOGGER.warning(
-                "Ignoring invalid Hyperion config for bridge %s: %s",
-                entry.title,
-                err,
-            )
-            hyperion_config = None
-        if hyperion_config is not None:
-            hyperion_client = HyperionClient(
-                host=hyperion_config["host"],
-                port=hyperion_config["port"],
-                token=hyperion_config["token"],
-            )
+    hyperion_client, hyperion_config = _build_hyperion(
+        entry.data.get(CONF_HYPERION),
+        bridge_name=entry.title,
+        label="managed",
+    )
+    external_hyperion_client, external_hyperion_config = _build_hyperion(
+        entry.data.get(CONF_EXTERNAL_HYPERION),
+        bridge_name=entry.title,
+        label="external",
+        request_timeout=3.0,
+    )
     store: Store[dict[str, object]] = Store(
         hass,
         STORAGE_VERSION,
@@ -108,6 +132,8 @@ async def async_setup_entry(
         update_interval=SCAN_INTERVAL,
         hyperion=hyperion_client,
         hyperion_config=hyperion_config,
+        external_hyperion=external_hyperion_client,
+        external_hyperion_config=external_hyperion_config,
         off_behavior=off_behavior,
     )
 
