@@ -16,8 +16,12 @@ from .const import (
     CONF_AREA_ID,
     CONF_DEVICES,
     CONF_HYPERION,
+    CONF_OFF_BEHAVIOR,
     DEFAULT_NAME,
+    DEFAULT_OFF_BEHAVIOR,
     DOMAIN,
+    OFF_BEHAVIOR_EXTERNAL,
+    OFF_BEHAVIOR_LOCK,
     PLATFORMS,
     SCAN_INTERVAL,
     STORAGE_KEY_TEMPLATE,
@@ -92,6 +96,9 @@ async def async_setup_entry(
         STORAGE_VERSION,
         STORAGE_KEY_TEMPLATE.format(entry_id=entry.entry_id),
     )
+    off_behavior = entry.data.get(CONF_OFF_BEHAVIOR, DEFAULT_OFF_BEHAVIOR)
+    if off_behavior not in (OFF_BEHAVIOR_LOCK, OFF_BEHAVIOR_EXTERNAL):
+        off_behavior = DEFAULT_OFF_BEHAVIOR
     coordinator = WLEDHyperionBridgeCoordinator(
         hass=hass,
         clients=clients,
@@ -101,6 +108,7 @@ async def async_setup_entry(
         update_interval=SCAN_INTERVAL,
         hyperion=hyperion_client,
         hyperion_config=hyperion_config,
+        off_behavior=off_behavior,
     )
 
     await coordinator.async_load_saved_snapshot()

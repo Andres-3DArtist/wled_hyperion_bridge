@@ -102,6 +102,8 @@ class HyperionSyncSwitch(
                 for device in self.coordinator.devices
             ],
             "wled_count": len(self.coordinator.devices),
+            "off_behavior": self.coordinator.off_behavior,
+            "external_error": self.coordinator.external_error,
             "snapshot_saved": bool(self.coordinator.saved_snapshots),
             "unreachable": [
                 {

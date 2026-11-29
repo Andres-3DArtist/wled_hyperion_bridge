@@ -203,6 +203,42 @@ async def test_ensure_writes_nothing_when_already_on(hyperion_server) -> None:
     assert [r for r in server.requests if r.get("command") == "componentstate"] == []
 
 
+async def test_ensure_disables_only_when_on() -> None:
+    """Client writes componentstate only for instances that are on."""
+    server = FakeHyperionServer(led={0: True, 1: False})
+    port = await server.start()
+    try:
+        states, changed = await HyperionClient(
+            host="127.0.0.1", port=port
+        ).async_ensure_led_disabled([0, 1])
+    finally:
+        await server.stop()
+
+    assert states == {0: False, 1: False}
+    assert changed == [0]
+    writes = [r for r in server.requests if r.get("command") == "componentstate"]
+    assert len(writes) == 1
+    assert writes[0]["instance"] == [0]
+    assert writes[0]["componentstate"] == {"component": "LEDDEVICE", "state": False}
+    assert server.led == {0: False, 1: False}
+
+
+async def test_ensure_disabled_writes_nothing_when_already_off() -> None:
+    """No write happens when LEDDEVICE is already off."""
+    server = FakeHyperionServer(led={0: False})
+    port = await server.start()
+    try:
+        states, changed = await HyperionClient(
+            host="127.0.0.1", port=port
+        ).async_ensure_led_disabled([0])
+    finally:
+        await server.stop()
+
+    assert states == {0: False}
+    assert changed == []
+    assert [r for r in server.requests if r.get("command") == "componentstate"] == []
+
+
 async def test_login_with_token() -> None:
     """Client logs in before reading when a token is configured."""
     server = FakeHyperionServer(led={0: False}, require_auth=True)

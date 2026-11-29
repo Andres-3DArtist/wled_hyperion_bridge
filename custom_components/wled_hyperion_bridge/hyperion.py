@@ -142,6 +142,30 @@ class HyperionClient:
                 changed.append(target)
             return states, changed
 
+    async def async_ensure_led_disabled(
+        self, instances: list[int]
+    ) -> tuple[dict[int, bool], list[int]]:
+        """Disable LEDDEVICE output on targets that have it on.
+
+        Returns the LED states per target and the instances that were
+        changed. Never writes to instances that already report LEDDEVICE
+        off, mirroring the read-before-write protection used when enabling.
+        """
+        async with _HyperionSession(self) as session:
+            targets = await session.async_resolve_targets(instances)
+            states: dict[int, bool] = {}
+            changed: list[int] = []
+            for target in targets:
+                await session.async_switch_to(target)
+                enabled = await session.async_led_enabled()
+                states[target] = enabled
+                if not enabled:
+                    continue
+                await session.async_set_led_enabled(target, False)
+                states[target] = False
+                changed.append(target)
+            return states, changed
+
 
 class _HyperionSession:
     """One short-lived TCP session: login, switch, read, maybe write."""

@@ -32,6 +32,8 @@ async def async_get_config_entry_diagnostics(
         "hyperion_state": coordinator.hyperion_state,
         "last_update_success": coordinator.last_update_success,
         "sync_enabled": coordinator.sync_enabled,
+        "off_behavior": coordinator.off_behavior,
+        "external_error": coordinator.external_error,
         "snapshot_saved": bool(coordinator.saved_snapshots),
         "unreachable": coordinator.unreachable,
         "state_keys": {

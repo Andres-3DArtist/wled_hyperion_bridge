@@ -13,6 +13,12 @@ import pytest
 from custom_components.wled_hyperion_bridge.config_flow import (
     WLEDHyperionBridgeConfigFlow,
     WLEDHyperionBridgeOptionsFlow,
+    _update_bridge_off_behavior_and_schedule_reload,
+)
+from custom_components.wled_hyperion_bridge.const import (
+    CONF_OFF_BEHAVIOR,
+    DEFAULT_OFF_BEHAVIOR,
+    OFF_BEHAVIOR_EXTERNAL,
 )
 
 
@@ -24,6 +30,31 @@ class FakeEntry:
         self.options: dict = {}
         self.entry_id = "test-entry"
         self.title = "Test Bridge"
+
+
+class FakeConfigEntries:
+    """Capture config-entry updates and reload tasks."""
+
+    def __init__(self):
+        self.updated_data: dict | None = None
+
+    def async_update_entry(self, entry, data):
+        self.updated_data = data
+
+    async def async_reload(self, entry_id):
+        return True
+
+
+class FakeHass:
+    """Minimal Home Assistant double for options helpers."""
+
+    def __init__(self):
+        self.config_entries = FakeConfigEntries()
+        self.tasks: list = []
+
+    def async_create_task(self, coro):
+        self.tasks.append(coro)
+        coro.close()
 
 
 def test_options_flow_defines_no_custom_init() -> None:
@@ -53,3 +84,63 @@ def test_injected_config_entry_is_exposed() -> None:
     flow._config_entry = entry  # what the HA flow manager does internally
 
     assert flow.config_entry is entry
+
+
+def test_off_behavior_external_is_persisted() -> None:
+    """Selecting external mode stores the option and reloads the entry."""
+    entry = FakeEntry()
+    entry.data = {"name": "Test Bridge"}
+    hass = FakeHass()
+
+    _update_bridge_off_behavior_and_schedule_reload(hass, entry, OFF_BEHAVIOR_EXTERNAL)
+
+    assert hass.config_entries.updated_data is not None
+    assert hass.config_entries.updated_data[CONF_OFF_BEHAVIOR] == OFF_BEHAVIOR_EXTERNAL
+    assert len(hass.tasks) == 1
+
+
+def test_off_behavior_default_is_removed() -> None:
+    """The default lock mode is represented by the absence of the key."""
+    entry = FakeEntry()
+    entry.data = {CONF_OFF_BEHAVIOR: OFF_BEHAVIOR_EXTERNAL}
+    hass = FakeHass()
+
+    _update_bridge_off_behavior_and_schedule_reload(hass, entry, DEFAULT_OFF_BEHAVIOR)
+
+    assert hass.config_entries.updated_data is not None
+    assert CONF_OFF_BEHAVIOR not in hass.config_entries.updated_data
+
+
+def test_off_behavior_invalid_value_falls_back_to_default() -> None:
+    """An unexpected value cannot enable external mode."""
+    entry = FakeEntry()
+    entry.data = {CONF_OFF_BEHAVIOR: OFF_BEHAVIOR_EXTERNAL}
+    hass = FakeHass()
+
+    _update_bridge_off_behavior_and_schedule_reload(hass, entry, "bogus")
+
+    assert hass.config_entries.updated_data is not None
+    assert CONF_OFF_BEHAVIOR not in hass.config_entries.updated_data
+
+
+async def test_options_flow_behavior_step_and_persist() -> None:
+    """The menu opens the realtime access step and persists the choice."""
+    entry = FakeEntry()
+    entry.data = {}
+    hass = FakeHass()
+    flow = WLEDHyperionBridgeOptionsFlow()
+    flow._config_entry = entry
+    flow.hass = hass
+    flow.async_show_form = lambda **kwargs: {"type": "form", **kwargs}
+    flow.async_create_entry = lambda **kwargs: {"type": "create_entry", **kwargs}
+
+    form = await flow.async_step_init({"action": "behavior"})
+    assert form["type"] == "form"
+    assert form["step_id"] == "behavior"
+
+    result = await flow.async_step_behavior(
+        {"off_behavior": OFF_BEHAVIOR_EXTERNAL}
+    )
+    assert result["type"] == "create_entry"
+    assert hass.config_entries.updated_data is not None
+    assert hass.config_entries.updated_data[CONF_OFF_BEHAVIOR] == OFF_BEHAVIOR_EXTERNAL

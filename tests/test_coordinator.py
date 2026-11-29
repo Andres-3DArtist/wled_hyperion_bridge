@@ -7,6 +7,10 @@ from typing import Any
 import pytest
 
 from custom_components.wled_hyperion_bridge.api import WLEDConnectionError
+from custom_components.wled_hyperion_bridge.const import (
+    DEFAULT_OFF_BEHAVIOR,
+    OFF_BEHAVIOR_EXTERNAL,
+)
 from custom_components.wled_hyperion_bridge.coordinator import (
     WLEDHyperionBridgeCoordinator,
 )
@@ -20,6 +24,8 @@ class FakeClient:
         self.get_calls = 0
         self.posts: list[dict[str, Any]] = []
         self.fail_on_post = False
+        self.fail_on_lor: int | None = None
+        self.fail_on_restore = False
 
     async def async_get_state(self) -> dict[str, Any]:
         self.get_calls += 1
@@ -29,7 +35,14 @@ class FakeClient:
 
     async def async_set_state(self, payload: dict[str, Any]) -> dict[str, Any]:
         self.posts.append(dict(payload))
-        if self.fail_on_post:
+        if (
+            self.fail_on_post
+            or (
+                self.fail_on_lor is not None
+                and payload.get("lor") == self.fail_on_lor
+            )
+            or (self.fail_on_restore and "bri" in payload)
+        ):
             raise WLEDConnectionError("boom")
         if isinstance(self._state, dict):
             self._state = {**self._state, **payload}
@@ -63,7 +76,9 @@ class FakeHyperion:
         """Configure LEDDEVICE state or a failure to raise."""
         self.led = dict(led if led is not None else {0: True})
         self.error = error
+        self.partial_disable_error: Exception | None = None
         self.ensure_calls: list[list[int]] = []
+        self.disable_calls: list[list[int]] = []
         self.read_calls: list[list[int]] = []
 
     async def async_read_led_state(self, instances: list[int]) -> dict[int, bool]:
@@ -87,6 +102,27 @@ class FakeHyperion:
             states[idx] = True
         return states, changed
 
+    async def async_ensure_led_disabled(
+        self, instances: list[int]
+    ) -> tuple[dict[int, bool], list[int]]:
+        self.disable_calls.append(list(instances))
+        if self.error is not None:
+            raise self.error
+        targets = instances or sorted(self.led)
+        states: dict[int, bool] = {}
+        changed: list[int] = []
+        for position, idx in enumerate(targets):
+            if self.partial_disable_error is not None and position == 1:
+                raise self.partial_disable_error
+            enabled = self.led.get(idx, False)
+            states[idx] = enabled
+            if not enabled:
+                continue
+            self.led[idx] = False
+            states[idx] = False
+            changed.append(idx)
+        return states, changed
+
 
 def _devices() -> list[dict[str, Any]]:
     return [
@@ -95,17 +131,27 @@ def _devices() -> list[dict[str, Any]]:
     ]
 
 
-def _coordinator(clients, store=None, devices=None, hyperion=None, hyperion_config=None):
-    return WLEDHyperionBridgeCoordinator(
-        hass=object(),
-        clients=clients,
-        devices=devices if devices is not None else _devices(),
-        store=store if store is not None else FakeStore(),
-        name="Test",
-        update_interval=None,
-        hyperion=hyperion,
-        hyperion_config=hyperion_config,
-    )
+def _coordinator(
+    clients,
+    store=None,
+    devices=None,
+    hyperion=None,
+    hyperion_config=None,
+    off_behavior=None,
+):
+    kwargs: dict[str, Any] = {
+        "hass": object(),
+        "clients": clients,
+        "devices": devices if devices is not None else _devices(),
+        "store": store if store is not None else FakeStore(),
+        "name": "Test",
+        "update_interval": None,
+        "hyperion": hyperion,
+        "hyperion_config": hyperion_config,
+    }
+    if off_behavior is not None:
+        kwargs["off_behavior"] = off_behavior
+    return WLEDHyperionBridgeCoordinator(**kwargs)
 
 
 def _hyperion_config(instances=None):
@@ -324,3 +370,200 @@ async def test_poll_tracks_hyperion_but_survives_it() -> None:
     hyperion.error = HyperionConnectionError("down")
     await coord._async_update_data()
     assert coord.hyperion_state["reachable"] is False
+
+
+def test_default_off_behavior_is_lock() -> None:
+    """Bridges without the option keep the historical lock behavior."""
+    coord = _coordinator([])
+
+    assert coord.off_behavior == DEFAULT_OFF_BEHAVIOR
+
+
+async def test_external_off_disables_hyperion_and_releases_wled() -> None:
+    """External OFF disables Hyperion, restores WLED and sets lor=0."""
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    store = FakeStore()
+    hyperion = FakeHyperion(led={0: True})
+    coord = _coordinator(
+        clients,
+        store=store,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        hyperion=hyperion,
+        hyperion_config=_hyperion_config(),
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+
+    await coord.async_set_sync_enabled(True)
+    await coord.async_set_sync_enabled(False)
+
+    assert coord.sync_enabled is False
+    assert coord.saved_snapshots == {}
+    assert coord.external_error is None
+    assert hyperion.disable_calls == [[0]]
+    assert hyperion.led == {0: False}
+    assert clients[0].posts == [
+        {"lor": 0},
+        {"lor": 2, "live": False},
+        {"bri": 100, "on": True},
+        {"lor": 0},
+    ]
+    assert store.data is None
+
+
+async def test_external_off_falls_back_to_lock_when_hyperion_down() -> None:
+    """A dead Hyperion leaves WLED locked and reports the error."""
+    from custom_components.wled_hyperion_bridge.hyperion import (
+        HyperionConnectionError,
+    )
+
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    store = FakeStore()
+    hyperion = FakeHyperion(led={0: True})
+    coord = _coordinator(
+        clients,
+        store=store,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        hyperion=hyperion,
+        hyperion_config=_hyperion_config(),
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+
+    await coord.async_set_sync_enabled(True)
+    hyperion.error = HyperionConnectionError("down")
+    await coord.async_set_sync_enabled(False)
+
+    assert coord.sync_enabled is False
+    assert coord.saved_snapshots == {}
+    assert coord.external_error is not None
+    assert "down" in coord.external_error
+    assert hyperion.disable_calls == [[0]]
+    assert clients[0].posts == [
+        {"lor": 0},
+        {"lor": 2, "live": False},
+        {"bri": 100, "on": True},
+    ]
+    assert clients[0]._state["lor"] == 2
+
+
+async def test_lock_off_does_not_touch_hyperion() -> None:
+    """Default OFF keeps the existing behavior and leaves Hyperion alone."""
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    hyperion = FakeHyperion(led={0: True})
+    coord = _coordinator(
+        clients,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        hyperion=hyperion,
+        hyperion_config=_hyperion_config(),
+    )
+
+    await coord.async_set_sync_enabled(True)
+    await coord.async_set_sync_enabled(False)
+
+    assert hyperion.disable_calls == []
+    assert hyperion.led == {0: True}
+    assert clients[0]._state["lor"] == 2
+    assert coord.external_error is None
+
+
+async def test_external_off_without_hyperion_releases_wled() -> None:
+    """A WLED-only bridge can also release WLED for an external source."""
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    coord = _coordinator(
+        clients,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+
+    await coord.async_set_sync_enabled(True)
+    await coord.async_set_sync_enabled(False)
+
+    assert clients[0].posts[-1] == {"lor": 0}
+    assert clients[0]._state["lor"] == 0
+    assert coord.sync_enabled is False
+    assert coord.external_error is None
+
+
+async def test_external_off_relocks_when_release_fails() -> None:
+    """A failed lor=0 release is rolled back to locked WLED."""
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    coord = _coordinator(
+        clients,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+
+    await coord.async_set_sync_enabled(True)
+    clients[0].fail_on_lor = 0
+    await coord.async_set_sync_enabled(False)
+
+    assert coord.sync_enabled is False
+    assert coord.external_error is not None
+    assert "boom" in coord.external_error
+    assert clients[0].posts[-1] == {"lor": 2, "live": False}
+    assert clients[0]._state["lor"] == 2
+
+
+async def test_external_off_block_failure_keeps_sync_and_hyperion_untouched() -> None:
+    """If WLED cannot be locked, external OFF aborts before touching Hyperion."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    store = FakeStore()
+    hyperion = FakeHyperion(led={0: True})
+    coord = _coordinator(
+        clients,
+        store=store,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        hyperion=hyperion,
+        hyperion_config=_hyperion_config(),
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+
+    await coord.async_set_sync_enabled(True)
+    clients[0].fail_on_lor = 2
+    with pytest.raises(HomeAssistantError):
+        await coord.async_set_sync_enabled(False)
+
+    assert coord.sync_enabled is True
+    assert coord.saved_snapshots
+    assert hyperion.disable_calls == []
+    assert store.data["sync_enabled"] is True
+
+
+async def test_external_off_restore_failure_rolls_back_partial_hyperion() -> None:
+    """A restore failure re-enables Hyperion and keeps the switch ON."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.wled_hyperion_bridge.hyperion import (
+        HyperionConnectionError,
+    )
+
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    store = FakeStore()
+    hyperion = FakeHyperion(led={0: True, 1: True})
+    coord = _coordinator(
+        clients,
+        store=store,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        hyperion=hyperion,
+        hyperion_config=_hyperion_config(instances=[0, 1]),
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+
+    await coord.async_set_sync_enabled(True)
+    clients[0].fail_on_restore = True
+    hyperion.partial_disable_error = HyperionConnectionError("partial")
+    with pytest.raises(HomeAssistantError) as exc_info:
+        await coord.async_set_sync_enabled(False)
+
+    message = str(exc_info.value)
+    assert "partial" in message
+    assert "restore" in message
+    assert coord.sync_enabled is True
+    assert coord.saved_snapshots
+    assert store.data["sync_enabled"] is True
+    assert coord.external_error is not None
+    assert "partial" in coord.external_error
+    assert hyperion.ensure_calls[-1] == [0, 1]
+    assert hyperion.led == {0: True, 1: True}
+    assert clients[0].posts[-1] == {"lor": 0}

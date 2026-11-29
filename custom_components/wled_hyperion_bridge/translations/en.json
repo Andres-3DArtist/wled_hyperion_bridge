@@ -73,7 +73,7 @@
     "step": {
       "init": {
         "title": "Manage {bridge}",
-        "description": "Add or remove WLED devices, or configure Hyperion output control.",
+        "description": "Add or remove WLED devices, configure Hyperion output control or realtime access.",
         "data": {
           "action": "Action"
         }
@@ -103,6 +103,13 @@
           "token": "API token (if required)",
           "all_instances": "All instances",
           "instance": "Instance"
+        }
+      },
+      "behavior": {
+        "title": "Realtime access for {bridge}",
+        "description": "Choose what happens to WLED when Hyperion Sync is off. Lock WLED keeps it ignoring realtime data. Allow external realtime disables the linked Hyperion output and sets lor=0 so another sender can drive the LEDs.",
+        "data": {
+          "off_behavior": "When the bridge is off"
         }
       }
     },

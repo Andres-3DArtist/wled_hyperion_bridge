@@ -27,14 +27,18 @@ from .const import (
     CONF_HYPERION_INSTANCE,
     CONF_HYPERION_PORT,
     CONF_HYPERION_TOKEN,
+    CONF_OFF_BEHAVIOR,
     CONF_PORT,
     CONF_REMOVE_IDS,
     DEFAULT_HYPERION_INSTANCE,
     DEFAULT_HYPERION_PORT,
     DEFAULT_NAME,
+    DEFAULT_OFF_BEHAVIOR,
     DEFAULT_PORT,
     DOMAIN,
     MAX_HYPERION_INSTANCE,
+    OFF_BEHAVIOR_EXTERNAL,
+    OFF_BEHAVIOR_LOCK,
 )
 from .devices import (
     devices_from_entry,
@@ -137,6 +141,28 @@ def _hyperion_schema(current: dict[str, Any] | None = None) -> vol.Schema:
                     min=0, max=MAX_HYPERION_INSTANCE, mode="box"
                 )
             ),
+        }
+    )
+
+
+def _behavior_schema(current: str) -> vol.Schema:
+    """Return the realtime access form schema."""
+    return vol.Schema(
+        {
+            vol.Required(CONF_OFF_BEHAVIOR, default=current): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[
+                        selector.SelectOptionDict(
+                            value=OFF_BEHAVIOR_LOCK,
+                            label="Lock WLED (ignore external realtime)",
+                        ),
+                        selector.SelectOptionDict(
+                            value=OFF_BEHAVIOR_EXTERNAL,
+                            label="Allow external realtime (disable Hyperion output)",
+                        ),
+                    ]
+                )
+            )
         }
     )
 
@@ -414,6 +440,8 @@ class WLEDHyperionBridgeOptionsFlow(config_entries.OptionsFlow):
                 return await self.async_step_remove_device()
             if user_input[CONF_ACTION] == "hyperion":
                 return await self.async_step_hyperion()
+            if user_input[CONF_ACTION] == "behavior":
+                return await self.async_step_behavior()
             return await self.async_step_add_device()
 
         return self.async_show_form(
@@ -425,6 +453,7 @@ class WLEDHyperionBridgeOptionsFlow(config_entries.OptionsFlow):
                             "add_device": "Add a WLED device",
                             "remove_device": "Remove WLED devices",
                             "hyperion": "Hyperion output control",
+                            "behavior": "Realtime access when off",
                         }
                     )
                 }
@@ -481,6 +510,27 @@ class WLEDHyperionBridgeOptionsFlow(config_entries.OptionsFlow):
             step_id="hyperion",
             data_schema=_hyperion_schema(current),
             errors=errors,
+            description_placeholders={"bridge": self.config_entry.title},
+        )
+
+    async def async_step_behavior(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Configure what happens to WLED when the bridge is off."""
+        if user_input is not None:
+            _update_bridge_off_behavior_and_schedule_reload(
+                self.hass,
+                self.config_entry,
+                str(user_input[CONF_OFF_BEHAVIOR]),
+            )
+            return self.async_create_entry(title="", data={})
+
+        current = self.config_entry.data.get(CONF_OFF_BEHAVIOR, DEFAULT_OFF_BEHAVIOR)
+        if current not in (OFF_BEHAVIOR_LOCK, OFF_BEHAVIOR_EXTERNAL):
+            current = DEFAULT_OFF_BEHAVIOR
+        return self.async_show_form(
+            step_id="behavior",
+            data_schema=_behavior_schema(current),
             description_placeholders={"bridge": self.config_entry.title},
         )
 
@@ -607,5 +657,22 @@ def _update_bridge_hyperion_and_schedule_reload(
         data.pop(CONF_HYPERION, None)
     else:
         data[CONF_HYPERION] = hyperion
+    hass.config_entries.async_update_entry(entry, data=data)
+    hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
+
+
+def _update_bridge_off_behavior_and_schedule_reload(
+    hass: HomeAssistant,
+    entry: config_entries.ConfigEntry,
+    off_behavior: str,
+) -> None:
+    """Persist the realtime access mode and schedule a reload."""
+    data = dict(entry.data)
+    if off_behavior in (OFF_BEHAVIOR_LOCK, OFF_BEHAVIOR_EXTERNAL) and (
+        off_behavior != DEFAULT_OFF_BEHAVIOR
+    ):
+        data[CONF_OFF_BEHAVIOR] = off_behavior
+    else:
+        data.pop(CONF_OFF_BEHAVIOR, None)
     hass.config_entries.async_update_entry(entry, data=data)
     hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
