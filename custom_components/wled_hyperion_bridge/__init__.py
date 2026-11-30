@@ -15,13 +15,10 @@ from .api import WLEDClient
 from .const import (
     CONF_AREA_ID,
     CONF_DEVICES,
-    CONF_EXTERNAL_HYPERION,
-    CONF_HYPERION,
+    CONF_FREE_LOCK,
     CONF_OFF_BEHAVIOR,
     DEFAULT_NAME,
-    DEFAULT_OFF_BEHAVIOR,
     DOMAIN,
-    OFF_BEHAVIOR_EXTERNAL,
     OFF_BEHAVIOR_LOCK,
     PLATFORMS,
     SCAN_INTERVAL,
@@ -30,7 +27,8 @@ from .const import (
 )
 from .coordinator import WLEDHyperionBridgeCoordinator
 from .devices import devices_from_data, devices_from_entry
-from .hyperion import HyperionClient, normalize_hyperion_config
+from .hyperion import HyperionClient
+from .sources import sources_from_data
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -63,35 +61,29 @@ async def async_migrate_entry(
     return True
 
 
-def _build_hyperion(
-    raw_hyperion: Any,
-    *,
-    bridge_name: str,
-    label: str,
-    request_timeout: float = 10.0,
-) -> tuple[HyperionClient | None, dict[str, Any] | None]:
-    """Build one optional Hyperion client/config pair."""
-    if not isinstance(raw_hyperion, dict) or not raw_hyperion.get("host"):
-        return None, None
-    try:
-        config = normalize_hyperion_config(raw_hyperion)
-    except ValueError as err:
-        _LOGGER.warning(
-            "Ignoring invalid %s Hyperion config for bridge %s: %s",
-            label,
-            bridge_name,
-            err,
+def _build_source_clients(
+    sources: list[dict[str, Any]],
+) -> dict[str, HyperionClient]:
+    """Build one Hyperion client per configured source."""
+    return {
+        source["id"]: HyperionClient(
+            host=source["host"],
+            port=source["port"],
+            token=source["token"],
+            request_timeout=3.0,
         )
-        return None, None
-    if config is None:
-        return None, None
-    client = HyperionClient(
-        host=config["host"],
-        port=config["port"],
-        token=config["token"],
-        request_timeout=request_timeout,
-    )
-    return client, config
+        for source in sources
+    }
+
+
+def _resolve_free_lock(data: dict[str, Any]) -> bool:
+    """Return the Free-mode realtime lock, migrating the old option."""
+    if CONF_FREE_LOCK in data:
+        return bool(data[CONF_FREE_LOCK])
+    if CONF_OFF_BEHAVIOR in data:
+        return data[CONF_OFF_BEHAVIOR] == OFF_BEHAVIOR_LOCK
+    # Legacy entries defaulted to locking WLED on switch-off.
+    return True
 
 
 async def async_setup_entry(
@@ -104,25 +96,13 @@ async def async_setup_entry(
         WLEDClient(session=session, host=device["host"], port=device["port"])
         for device in devices
     ]
-    hyperion_client, hyperion_config = _build_hyperion(
-        entry.data.get(CONF_HYPERION),
-        bridge_name=entry.title,
-        label="managed",
-    )
-    external_hyperion_client, external_hyperion_config = _build_hyperion(
-        entry.data.get(CONF_EXTERNAL_HYPERION),
-        bridge_name=entry.title,
-        label="external",
-        request_timeout=3.0,
-    )
+    sources = sources_from_data(entry.data)
+    source_clients = _build_source_clients(sources)
     store: Store[dict[str, object]] = Store(
         hass,
         STORAGE_VERSION,
         STORAGE_KEY_TEMPLATE.format(entry_id=entry.entry_id),
     )
-    off_behavior = entry.data.get(CONF_OFF_BEHAVIOR, DEFAULT_OFF_BEHAVIOR)
-    if off_behavior not in (OFF_BEHAVIOR_LOCK, OFF_BEHAVIOR_EXTERNAL):
-        off_behavior = DEFAULT_OFF_BEHAVIOR
     coordinator = WLEDHyperionBridgeCoordinator(
         hass=hass,
         clients=clients,
@@ -130,11 +110,9 @@ async def async_setup_entry(
         store=store,
         name=entry.data.get(CONF_NAME, DEFAULT_NAME),
         update_interval=SCAN_INTERVAL,
-        hyperion=hyperion_client,
-        hyperion_config=hyperion_config,
-        external_hyperion=external_hyperion_client,
-        external_hyperion_config=external_hyperion_config,
-        off_behavior=off_behavior,
+        sources=sources,
+        source_clients=source_clients,
+        free_lock=_resolve_free_lock(entry.data),
     )
 
     await coordinator.async_load_saved_snapshot()

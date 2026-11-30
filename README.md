@@ -9,17 +9,20 @@
 
 Home Assistant custom integration for controlling WLED realtime DDP input used by Hyperion.
 
-The integration creates one bridge per Home Assistant area/zone. Each bridge exposes one switch:
+The integration creates one bridge per Home Assistant area/zone. Each bridge exposes two controls:
 
 ```text
 switch.<bridge_name>_hyperion_sync
+select.<bridge_name>_source
 ```
 
-A bridge contains a named list of WLED devices. Turning the bridge switch on or off applies the same realtime/DDP control behavior to every WLED device in that bridge.
+A bridge contains a named list of WLED devices and a list of Hyperion realtime sources.
 
-When the switch is turned on, the integration saves the current WLED JSON state for every WLED in the bridge and allows WLED to accept realtime DDP data from Hyperion by setting WLED `lor` to `0`. If the bridge is linked to Hyperion, it also enables the Hyperion LED output for the bridge's instance (see below).
+- **Switch ON** selects the primary source.
+- **Switch OFF** selects the secondary source if one exists, otherwise Free.
+- **Select** is the full control: `Free` plus every configured source.
 
-When the switch is turned off, the integration restores each device's saved brightness, colors, effects, palette, preset, playlist (`pl`), nightlight (`nl`), and segments. By default it also locks WLED by setting `lor` to `2` and `live` to `false`, so no realtime source can take over. Bridges configured to allow external realtime instead disable the linked Hyperion output and set `lor` to `0` (see below).
+Only one source is enabled at a time; the others are muted. When leaving `Free` for a source, the integration snapshots the current WLED state. Switching between sources keeps that snapshot. Returning to `Free` disables every managed source, restores the snapshot and leaves WLED usable from its app, effects and colors.
 
 Polling is tolerant to partial failures: the bridge stays available while at least one WLED responds, and unreachable devices are listed in the `unreachable` switch attribute.
 
@@ -58,7 +61,7 @@ First setup:
 
 1. Enter a custom bridge name.
 2. Choose the Home Assistant area for the bridge.
-3. Optionally link a Hyperion server (leave the host empty to skip).
+3. Optionally add the first Hyperion source (leave the host empty to skip).
 4. Add the first WLED device to the bridge.
 
 Later, when you add the integration again, the flow asks whether to create another bridge or add a WLED to an existing bridge.
@@ -69,48 +72,74 @@ For each WLED device, enter:
 - HTTP port, usually `80`
 - Optional WLED device name
 
-The bridge switch attributes include the current `wled_devices` list with each WLED id, name, host, and port, the configured `off_behavior`, plus an `unreachable` list when some devices fail to respond. `external_error` reports why an external release could not disable Hyperion.
+Manage the bridge later from **Settings > Devices & services > WLED Hyperion Bridge > Configure**:
 
-Manage members later from **Settings > Devices & services > WLED Hyperion Bridge > Configure**: add a WLED device, remove existing ones (at least one device must remain), configure Hyperion output control, an external Hyperion endpoint, or realtime access when off.
+- add or remove WLED devices;
+- add, remove or rename realtime sources;
+- configure Free mode.
 
-## Hyperion Output Control (Optional)
+The bridge attributes include `wled_devices`, `unreachable`, `active_source`, `mode`, `sources`, `free_lock`, `source_error` and `snapshot_saved`. `hyperion` and `external_hyperion` remain as aliases for the first and second source.
 
-Each bridge can be linked to one Hyperion server so that turning the switch **on** also enables the Hyperion LED output (`LEDDEVICE` component) for the bridge's instance. By default, turning the switch **off** leaves Hyperion untouched and restores the saved WLED scene while WLED ignores realtime input (`lor: 2`).
+## Realtime Sources
 
-- One bridge maps to one Hyperion instance (default instance `0`), or to all instances.
-- Hyperion connection uses its TCP JSON server, default port `19444` (not the `8090` web UI port).
-- If Hyperion has API authentication enabled (Hyperion web UI > System > Network Services), paste an API token. Create one in Hyperion under Configuration > Network Services.
-- The integration reads the LED output state first and only enables it when it is off. Re-enabling an already-on output resets Hyperion's stream, so blind writes are avoided.
-- If Hyperion is linked but unreachable when turning on, the switch reports an error instead of leaving the LEDs dark silently. Live state is visible in the `hyperion` switch attribute (`reachable`, `led_enabled` per instance).
+A source is a Hyperion JSON endpoint that can drive the bridge's WLED devices. Add one from **Configure > Add realtime source**:
 
-## Realtime Access When Off
+- **Name**: shown in the source dropdown and dashboards, for example `RPi` or `PC`.
+- **Host**: IP or hostname.
+- **Port**: Hyperion JSON server, default `19444` (not the `8090` web UI port).
+- **Token**: only if Hyperion API authentication is enabled.
+- **Instance**: default `0`, or all instances.
 
-By default, turning the bridge off locks WLED to Home Assistant: WLED ignores realtime data (`lor: 2`) and the linked Hyperion output is left as-is. Use this when no other sender should drive the LEDs.
+The first source is the one selected by **switch ON**. The second source is selected by **switch OFF**. Every source appears in the `select` dropdown. Sources can be added while their host is off; the integration retries at runtime.
 
-If another realtime source should take over when the bridge is off (Hyperion on a PC, Hyperion Classic, LedFX, Prismatik, WLED audio sync), open **Settings > Devices & services > WLED Hyperion Bridge > Configure > Realtime access when off** and select **Allow external realtime**. Turning the switch off then:
+- The integration reads the LED output state first and only changes it when needed.
+- A configured but stopped Hyperion instance is started automatically.
+- Polling reconciles all sources and reopens WLED (`lor=0`) only when the selected source is ready.
+- If the selected source cannot be enabled, the previous source is restored where possible and the error appears in `source_error`.
+- Existing installs are migrated automatically: the old managed Hyperion becomes the first source and the old external endpoint becomes the second.
 
-1. Blocks realtime and restores the saved WLED state.
-2. Disables the linked Hyperion `LEDDEVICE` output, reading its state first.
-3. Enables the external Hyperion endpoint if one is configured.
-4. Sets `lor` back to `0` so the external source can stream.
+## Free Mode
 
-### External Hyperion (PC)
+Select **Free** in the source dropdown to use WLED normally, without Hyperion:
 
-To let the integration mute and enable Hyperion on another machine automatically, configure **Configure > External Hyperion (PC)** with its host, JSON port (`19444`), optional token, and instance. It can be saved while the PC is off; the integration retries at runtime.
+1. Every managed source is disabled.
+2. The WLED state saved when a source was selected is restored.
+3. WLED is left open (`lor=0`) so its app, effects and colors work.
 
-When configured:
+Enable **Configure > Free mode settings > Lock WLED realtime in Free** if WLED should ignore realtime data while Free (`lor=2`). WLED colors and effects still work over HTTP.
 
-- **Bridge ON** mutes the external output before enabling the RPi output.
-- **Bridge OFF** disables the RPi, restores WLED, enables the external output, then sets `lor=0`.
-- If the selected Hyperion instance is configured but stopped, the integration starts it automatically.
-- Polling reconciles both outputs and reopens WLED (`lor=0`) when the selected source is ready (within about 30 seconds).
+The snapshot is taken when leaving Free and kept while switching between sources. Returning to Free restores it.
 
-If the external host is unreachable when turning **on**, the PC is assumed off and the RPi proceeds. If it is unreachable when turning **off**, WLED is released so the PC can start later. Authentication or API errors fall back to locking WLED and are visible in `external_error` and the `external_hyperion` switch attributes.
+## Dashboard
 
-- The integration can only mute endpoints it can reach. Allow the Hyperion JSON API on port `19444` through the PC firewall and use the same token as in Hyperion.
-- Only one realtime source should stream at a time. The integration manages the two configured endpoints, not arbitrary senders.
-- Hyperion LED output is per instance. If several bridges share one instance, releasing one disables the output for all of them.
-- In `external` mode the switch is off while WLED is open to realtime; this is intentional.
+The source selector is a normal Home Assistant `select` entity, so any card or automation can use it. Bubble Card example:
+
+```yaml
+type: custom:bubble-card
+card_type: select
+name: Fuente TV
+entity: select.salon_source
+icon: mdi:video-input-hdmi
+state_content: state
+```
+
+Or from an automation:
+
+```yaml
+action: select.select_option
+target:
+  entity_id: select.salon_source
+data:
+  option: Free
+```
+
+The legacy switch still works: ON selects the first source, OFF selects the second source or Free if only one exists.
+
+## Limitations
+
+- The integration can only mute endpoints it can reach. Allow the Hyperion JSON API on port `19444` through the firewall and use the same token as in Hyperion.
+- Only one managed source is enabled at a time. Unmanaged senders can still stream while Free is selected.
+- Hyperion LED output is per instance. If several bridges share one instance, disabling one affects all of them.
 - If a Hyperion server restarts, it may re-enable its output; polling re-asserts the selected source on the next cycle.
 
 Brand assets are included at `custom_components/wled_hyperion_bridge/brand/icon.png` for Home Assistant 2026.3+ and HACS.

@@ -73,9 +73,43 @@
     "step": {
       "init": {
         "title": "Manage {bridge}",
-        "description": "Add or remove WLED devices, configure Hyperion output control, an external Hyperion endpoint or realtime access.",
+        "description": "Add or remove WLED devices, manage realtime Hyperion sources, or configure Free mode.",
         "data": {
           "action": "Action"
+        }
+      },
+      "add_source": {
+        "title": "Add realtime source to {bridge}",
+        "description": "Add a Hyperion JSON endpoint. It can be saved while the device is off; the integration retries at runtime.",
+        "data": {
+          "name": "Source name",
+          "host": "Hyperion host",
+          "port": "Hyperion JSON port",
+          "token": "API token (if required)",
+          "all_instances": "All instances",
+          "instance": "Instance"
+        }
+      },
+      "remove_source": {
+        "title": "Remove realtime source from {bridge}",
+        "description": "Select the sources to remove. Removing all leaves a WLED-only bridge.",
+        "data": {
+          "source_ids": "Realtime sources"
+        }
+      },
+      "rename_source": {
+        "title": "Rename realtime source in {bridge}",
+        "description": "The name is used in the source dropdown and in dashboards.",
+        "data": {
+          "id": "Source",
+          "name": "New name"
+        }
+      },
+      "free_mode": {
+        "title": "Free mode for {bridge}",
+        "description": "Free disables every managed source and restores WLED. Enable the lock to make WLED ignore realtime data while Free.",
+        "data": {
+          "free_lock": "Lock WLED realtime in Free"
         }
       },
       "add_device": {
@@ -135,13 +169,20 @@
       "hyperion_unauthorized": "Hyperion rejected the API token (or one is required).",
       "hyperion_error": "Hyperion returned an error. Check host, instance and logs.",
       "no_selection": "Select at least one device to remove.",
-      "keep_one_device": "A bridge needs at least one WLED device."
+      "keep_one_device": "A bridge needs at least one WLED device.",
+      "invalid_source_name": "Invalid source name. Do not use 'Free'.",
+      "duplicate_source_name": "Another source already uses this name."
     }
   },
   "entity": {
     "switch": {
       "hyperion_sync": {
         "name": "Hyperion Sync"
+      }
+    },
+    "select": {
+      "source": {
+        "name": "Source"
       }
     }
   }

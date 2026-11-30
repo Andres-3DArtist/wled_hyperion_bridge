@@ -13,12 +13,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import (
-    CONF_AREA_ID,
-    DEFAULT_NAME,
-    DOMAIN,
-    OFF_BEHAVIOR_EXTERNAL,
-)
+from .const import CONF_AREA_ID, DEFAULT_NAME, DOMAIN
 from .coordinator import WLEDHyperionBridgeCoordinator
 
 
@@ -78,45 +73,38 @@ class HyperionSyncSwitch(
 
     @property
     def _mode(self) -> str:
-        """Return the active source mode."""
-        if self.coordinator.sync_enabled:
-            return "rpi"
-        if self.coordinator.off_behavior == OFF_BEHAVIOR_EXTERNAL:
-            return "external"
-        return "off"
+        """Return the active source id or free."""
+        return self.coordinator.active_source
 
     @property
     def available(self) -> bool:
         """Return entity availability."""
         return self.coordinator.last_update_success
 
+    def _source_attributes(self, source_id: str) -> dict[str, Any]:
+        """Return one source's runtime attributes."""
+        source = self.coordinator.sources[source_id]
+        state = self.coordinator.source_states.get(source_id, {})
+        instances = source.get("instances") or []
+        return {
+            "name": source.get("name"),
+            "host": source.get("host"),
+            "port": source.get("port"),
+            "instances": instances or "all",
+            "reachable": state.get("reachable"),
+            "led_enabled": state.get("led"),
+            "error": state.get("error"),
+        }
+
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return bridge membership attributes."""
-        hyperion_attrs: dict[str, Any] | None = None
-        if self.coordinator.hyperion_config is not None:
-            config = self.coordinator.hyperion_config
-            instances = config.get("instances") or []
-            hyperion_attrs = {
-                "host": config.get("host"),
-                "port": config.get("port"),
-                "instances": instances or "all",
-                "reachable": self.coordinator.hyperion_state.get("reachable"),
-                "led_enabled": self.coordinator.hyperion_state.get("led"),
-                "error": self.coordinator.hyperion_state.get("error"),
-            }
-        external_hyperion_attrs: dict[str, Any] | None = None
-        if self.coordinator.external_hyperion_config is not None:
-            config = self.coordinator.external_hyperion_config
-            instances = config.get("instances") or []
-            external_hyperion_attrs = {
-                "host": config.get("host"),
-                "port": config.get("port"),
-                "instances": instances or "all",
-                "reachable": self.coordinator.external_hyperion_state.get("reachable"),
-                "led_enabled": self.coordinator.external_hyperion_state.get("led"),
-                "error": self.coordinator.external_hyperion_state.get("error"),
-            }
+        """Return bridge membership and source attributes."""
+        sources = {
+            source_id: self._source_attributes(source_id)
+            for source_id in self.coordinator.source_order
+        }
+        primary = self.coordinator.primary_source_id
+        secondary = self.coordinator.secondary_source_id
         return {
             "area_id": self._entry.data.get(CONF_AREA_ID),
             "wled_devices": [
@@ -130,7 +118,10 @@ class HyperionSyncSwitch(
             ],
             "wled_count": len(self.coordinator.devices),
             "mode": self._mode,
-            "off_behavior": self.coordinator.off_behavior,
+            "active_source": self.coordinator.active_source,
+            "sources": sources,
+            "free_lock": self.coordinator.free_lock,
+            "source_error": self.coordinator.source_error,
             "external_error": self.coordinator.external_error,
             "snapshot_saved": bool(self.coordinator.saved_snapshots),
             "unreachable": [
@@ -140,8 +131,8 @@ class HyperionSyncSwitch(
                 }
                 for device_id in self.coordinator.unreachable
             ],
-            "hyperion": hyperion_attrs,
-            "external_hyperion": external_hyperion_attrs,
+            "hyperion": sources.get(primary),
+            "external_hyperion": sources.get(secondary),
         }
 
     async def async_turn_on(self, **kwargs: Any) -> None:

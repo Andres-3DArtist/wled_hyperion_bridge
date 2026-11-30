@@ -21,6 +21,7 @@ from .const import (
     CONF_DEVICE_NAME,
     CONF_DEVICES,
     CONF_EXTERNAL_HYPERION,
+    CONF_FREE_LOCK,
     CONF_HOST,
     CONF_HYPERION,
     CONF_HYPERION_ALL_INSTANCES,
@@ -31,6 +32,10 @@ from .const import (
     CONF_OFF_BEHAVIOR,
     CONF_PORT,
     CONF_REMOVE_IDS,
+    CONF_SOURCE_ID,
+    CONF_SOURCE_IDS,
+    CONF_SOURCE_NAME,
+    CONF_SOURCES,
     DEFAULT_HYPERION_INSTANCE,
     DEFAULT_HYPERION_PORT,
     DEFAULT_NAME,
@@ -57,6 +62,7 @@ from .hyperion import (
     HyperionInstanceError,
     normalize_hyperion_config,
 )
+from .sources import merge_source, normalize_source, remove_sources, sources_from_data
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,6 +82,20 @@ def _field_errors(user_input: dict[str, Any]) -> dict[str, str]:
     if name is not None and len(str(name).strip()) > 255:
         errors[CONF_DEVICE_NAME] = "invalid_device_name"
     return errors
+
+
+def _source_value_errors(err: ValueError) -> dict[str, str]:
+    """Map source validation errors to form fields."""
+    code = str(err) or "unknown"
+    if code in ("invalid_source_name", "duplicate_source_name"):
+        return {CONF_SOURCE_NAME: code}
+    if code == "invalid_host":
+        return {CONF_HYPERION_HOST: code}
+    if code == "invalid_port":
+        return {CONF_HYPERION_PORT: code}
+    if code == "invalid_instance":
+        return {CONF_HYPERION_INSTANCE: "invalid_hyperion_instance"}
+    return {"base": "unknown"}
 
 
 async def validate_device(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
@@ -146,6 +166,30 @@ def _hyperion_schema(current: dict[str, Any] | None = None) -> vol.Schema:
     )
 
 
+def _source_schema() -> vol.Schema:
+    """Return the realtime source form schema."""
+    return vol.Schema(
+        {
+            vol.Required(CONF_SOURCE_NAME): str,
+            vol.Required(CONF_HYPERION_HOST): str,
+            vol.Optional(CONF_HYPERION_PORT, default=DEFAULT_HYPERION_PORT): vol.All(
+                vol.Coerce(int), vol.Range(min=1, max=65535)
+            ),
+            vol.Optional(CONF_HYPERION_TOKEN, default=""): str,
+            vol.Optional(
+                CONF_HYPERION_ALL_INSTANCES, default=False
+            ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_HYPERION_INSTANCE, default=DEFAULT_HYPERION_INSTANCE
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0, max=MAX_HYPERION_INSTANCE, mode="box"
+                )
+            ),
+        }
+    )
+
+
 def _behavior_schema(current: str) -> vol.Schema:
     """Return the realtime access form schema."""
     return vol.Schema(
@@ -190,6 +234,21 @@ async def validate_hyperion(
     )
     await client.async_read_led_state(config["instances"])
     return config
+
+
+async def validate_source(
+    data: dict[str, Any], used_ids: set[str]
+) -> dict[str, Any]:
+    """Validate and probe one realtime source."""
+    source = normalize_source(data, used_ids)
+    client = HyperionClient(
+        host=source["host"],
+        port=source["port"],
+        token=source["token"],
+        request_timeout=3.0,
+    )
+    await client.async_read_led_state(source["instances"])
+    return source
 
 
 def _bridge_unique_id(area_id: str | None, bridge_name: str) -> str:
@@ -367,6 +426,7 @@ class WLEDHyperionBridgeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_NAME: self._bridge_name,
                     CONF_AREA_ID: self._area_id,
                     CONF_DEVICES: self._devices,
+                    CONF_FREE_LOCK: False,
                 }
                 if self._hyperion is not None:
                     data[CONF_HYPERION] = self._hyperion
@@ -443,12 +503,14 @@ class WLEDHyperionBridgeOptionsFlow(config_entries.OptionsFlow):
         if user_input is not None:
             if user_input[CONF_ACTION] == "remove_device":
                 return await self.async_step_remove_device()
-            if user_input[CONF_ACTION] == "hyperion":
-                return await self.async_step_hyperion()
-            if user_input[CONF_ACTION] == "external_hyperion":
-                return await self.async_step_external_hyperion()
-            if user_input[CONF_ACTION] == "behavior":
-                return await self.async_step_behavior()
+            if user_input[CONF_ACTION] == "add_source":
+                return await self.async_step_add_source()
+            if user_input[CONF_ACTION] == "remove_source":
+                return await self.async_step_remove_source()
+            if user_input[CONF_ACTION] == "rename_source":
+                return await self.async_step_rename_source()
+            if user_input[CONF_ACTION] == "free_mode":
+                return await self.async_step_free_mode()
             return await self.async_step_add_device()
 
         return self.async_show_form(
@@ -459,11 +521,199 @@ class WLEDHyperionBridgeOptionsFlow(config_entries.OptionsFlow):
                         {
                             "add_device": "Add a WLED device",
                             "remove_device": "Remove WLED devices",
-                            "hyperion": "Hyperion output control",
-                            "external_hyperion": "External Hyperion (PC)",
-                            "behavior": "Realtime access when off",
+                            "add_source": "Add realtime source",
+                            "remove_source": "Remove realtime source",
+                            "rename_source": "Rename realtime source",
+                            "free_mode": "Free mode settings",
                         }
                     )
+                }
+            ),
+            description_placeholders={"bridge": self.config_entry.title},
+        )
+
+    def _save_sources(
+        self, sources: list[dict[str, Any]]
+    ) -> config_entries.ConfigFlowResult:
+        """Persist sources and reload the bridge."""
+        _update_bridge_sources_and_schedule_reload(
+            self.hass, self.config_entry, sources
+        )
+        return self.async_create_entry(title="", data={})
+
+    async def async_step_add_source(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Add a realtime Hyperion source."""
+        errors: dict[str, str] = {}
+        sources = sources_from_data(self.config_entry.data)
+        used_ids = {source["id"] for source in sources}
+
+        if user_input is not None:
+            try:
+                source = await validate_source(user_input, used_ids)
+            except HyperionConnectionError:
+                try:
+                    source = normalize_source(user_input, used_ids)
+                except ValueError as err:
+                    errors.update(_source_value_errors(err))
+                else:
+                    _LOGGER.info(
+                        "Realtime source is not reachable; saving for runtime retry"
+                    )
+                    try:
+                        return self._save_sources(merge_source(sources, source))
+                    except ValueError:
+                        errors[CONF_SOURCE_NAME] = "duplicate_source_name"
+            except ValueError as err:
+                errors.update(_source_value_errors(err))
+            except HyperionAuthError:
+                errors["base"] = "hyperion_unauthorized"
+            except HyperionInstanceError:
+                errors[CONF_HYPERION_INSTANCE] = "invalid_hyperion_instance"
+            except HyperionAPIError:
+                _LOGGER.exception("Unexpected Hyperion error validating source")
+                errors["base"] = "hyperion_error"
+            except Exception:
+                _LOGGER.exception("Unexpected error validating realtime source")
+                errors["base"] = "unknown"
+            else:
+                try:
+                    return self._save_sources(merge_source(sources, source))
+                except ValueError:
+                    errors[CONF_SOURCE_NAME] = "duplicate_source_name"
+
+        return self.async_show_form(
+            step_id="add_source",
+            data_schema=_source_schema(),
+            errors=errors,
+            description_placeholders={"bridge": self.config_entry.title},
+        )
+
+    async def async_step_remove_source(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Remove realtime sources."""
+        sources = sources_from_data(self.config_entry.data)
+        if not sources:
+            return self.async_create_entry(title="", data={})
+
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            selected = {str(item) for item in user_input.get(CONF_SOURCE_IDS, [])}
+            remaining = remove_sources(sources, selected)
+            if len(remaining) == len(sources):
+                errors["base"] = "no_selection"
+            else:
+                return self._save_sources(remaining)
+
+        options = {
+            source["id"]: source["name"]
+            for source in sources
+        }
+        return self.async_show_form(
+            step_id="remove_source",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_SOURCE_IDS): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(value=key, label=label)
+                                for key, label in options.items()
+                            ],
+                            multiple=True,
+                        )
+                    )
+                }
+            ),
+            errors=errors,
+            description_placeholders={"bridge": self.config_entry.title},
+        )
+
+    async def async_step_rename_source(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Rename one realtime source."""
+        sources = sources_from_data(self.config_entry.data)
+        if not sources:
+            return self.async_create_entry(title="", data={})
+
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            source_id = str(user_input.get(CONF_SOURCE_ID) or "")
+            source = next(
+                (item for item in sources if item["id"] == source_id), None
+            )
+            if source is None:
+                errors["base"] = "unknown"
+            else:
+                try:
+                    updated = merge_source(
+                        sources,
+                        {
+                            **source,
+                            CONF_SOURCE_NAME: str(
+                                user_input.get(CONF_SOURCE_NAME) or ""
+                            ).strip(),
+                        },
+                    )
+                except ValueError as err:
+                    errors.update(_source_value_errors(err))
+                else:
+                    return self._save_sources(updated)
+
+        options = {source["id"]: source["name"] for source in sources}
+        return self.async_show_form(
+            step_id="rename_source",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_SOURCE_ID): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(value=key, label=label)
+                                for key, label in options.items()
+                            ]
+                        )
+                    ),
+                    vol.Required(CONF_SOURCE_NAME): str,
+                }
+            ),
+            errors=errors,
+            description_placeholders={"bridge": self.config_entry.title},
+        )
+
+    async def async_step_free_mode(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Configure whether Free locks WLED realtime."""
+        if user_input is not None:
+            data = dict(self.config_entry.data)
+            data[CONF_FREE_LOCK] = bool(user_input[CONF_FREE_LOCK])
+            data.pop(CONF_OFF_BEHAVIOR, None)
+            self.hass.config_entries.async_update_entry(
+                self.config_entry, data=data
+            )
+            self.hass.async_create_task(
+                self.hass.config_entries.async_reload(self.config_entry.entry_id)
+            )
+            return self.async_create_entry(title="", data={})
+
+        current = self.config_entry.data.get(CONF_FREE_LOCK)
+        if current is None:
+            if CONF_OFF_BEHAVIOR in self.config_entry.data:
+                current = (
+                    self.config_entry.data[CONF_OFF_BEHAVIOR]
+                    == OFF_BEHAVIOR_LOCK
+                )
+            else:
+                current = True
+        return self.async_show_form(
+            step_id="free_mode",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_FREE_LOCK, default=bool(current)
+                    ): selector.BooleanSelector()
                 }
             ),
             description_placeholders={"bridge": self.config_entry.title},
@@ -744,6 +994,28 @@ def _update_bridge_hyperion_and_schedule_reload(
         data.pop(CONF_HYPERION, None)
     else:
         data[CONF_HYPERION] = hyperion
+    hass.config_entries.async_update_entry(entry, data=data)
+    hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
+
+
+def _update_bridge_sources_and_schedule_reload(
+    hass: HomeAssistant,
+    entry: config_entries.ConfigEntry,
+    sources: list[dict[str, Any]],
+) -> None:
+    """Persist realtime sources, migrating legacy fields."""
+    data = dict(entry.data)
+    data[CONF_SOURCES] = sources
+    data.pop(CONF_HYPERION, None)
+    data.pop(CONF_EXTERNAL_HYPERION, None)
+    if CONF_FREE_LOCK not in data:
+        if CONF_OFF_BEHAVIOR in data:
+            data[CONF_FREE_LOCK] = (
+                data[CONF_OFF_BEHAVIOR] == OFF_BEHAVIOR_LOCK
+            )
+        else:
+            data[CONF_FREE_LOCK] = True
+    data.pop(CONF_OFF_BEHAVIOR, None)
     hass.config_entries.async_update_entry(entry, data=data)
     hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
 

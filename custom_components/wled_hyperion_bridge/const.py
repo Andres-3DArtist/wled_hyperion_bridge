@@ -22,6 +22,11 @@ CONF_HYPERION_TOKEN = "token"
 CONF_HYPERION_ALL_INSTANCES = "all_instances"
 CONF_HYPERION_INSTANCE = "instance"
 CONF_EXTERNAL_HYPERION = "external_hyperion"
+CONF_SOURCES = "sources"
+CONF_SOURCE_ID = "id"
+CONF_SOURCE_NAME = "name"
+CONF_SOURCE_IDS = "source_ids"
+CONF_FREE_LOCK = "free_lock"
 CONF_OFF_BEHAVIOR = "off_behavior"
 
 DEFAULT_PORT = 80
@@ -30,8 +35,11 @@ DEFAULT_HYPERION_INSTANCE = 0
 MAX_HYPERION_INSTANCE = 254
 DEFAULT_NAME = "Hyperion Bridge"
 
-PLATFORMS = ("switch",)
+PLATFORMS = ("select", "switch")
 SCAN_INTERVAL = timedelta(seconds=30)
+
+SOURCE_FREE = "free"
+RESERVED_SOURCE_IDS = {SOURCE_FREE, "wled"}
 
 STORAGE_VERSION = 1
 STORAGE_KEY_TEMPLATE = f"{DOMAIN}.{{entry_id}}"
