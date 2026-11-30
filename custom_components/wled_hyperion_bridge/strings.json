@@ -175,11 +175,6 @@
     }
   },
   "entity": {
-    "switch": {
-      "hyperion_sync": {
-        "name": "Hyperion Sync"
-      }
-    },
     "select": {
       "source": {
         "name": "Source"

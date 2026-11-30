@@ -79,13 +79,10 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
 
         self.source_order = list(self.sources)
         self.primary_source_id = self.source_order[0]
-        self.secondary_source_id = (
-            self.source_order[1] if len(self.source_order) > 1 else None
-        )
 
     @property
     def sync_enabled(self) -> bool:
-        """Return true when the primary source is selected (legacy switch)."""
+        """Return true when the primary source is selected (legacy stores)."""
         return self.active_source == self.primary_source_id
 
     @property
@@ -350,14 +347,6 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
         self.active_source = active
         if active == SOURCE_FREE:
             self.saved_snapshots = {}
-
-    async def async_set_sync_enabled(self, enabled: bool) -> None:
-        """Map the legacy switch to the primary or secondary source."""
-        if enabled:
-            target = self.primary_source_id
-        else:
-            target = self.secondary_source_id or SOURCE_FREE
-        await self.async_set_source(target)
 
     async def async_set_source(self, target: str) -> None:
         """Select Free or one configured realtime source."""

@@ -9,22 +9,17 @@
 
 Home Assistant custom integration for controlling WLED realtime DDP input used by Hyperion.
 
-The integration creates one bridge per Home Assistant area/zone. Each bridge exposes two controls:
+The integration creates one bridge per Home Assistant area/zone. Each bridge exposes one source selector:
 
 ```text
-switch.<bridge_name>_hyperion_sync
 select.<bridge_name>_source
 ```
 
-A bridge contains a named list of WLED devices and a list of Hyperion realtime sources.
-
-- **Switch ON** selects the primary source.
-- **Switch OFF** selects the secondary source if one exists, otherwise Free.
-- **Select** is the full control: `Free` plus every configured source.
+A bridge contains a named list of WLED devices and a list of Hyperion realtime sources. The select is the full control: `Free` plus every configured source.
 
 Only one source is enabled at a time; the others are muted. When leaving `Free` for a source, the integration snapshots the current WLED state. Switching between sources keeps that snapshot. Returning to `Free` disables every managed source, restores the snapshot and leaves WLED usable from its app, effects and colors.
 
-Polling is tolerant to partial failures: the bridge stays available while at least one WLED responds, and unreachable devices are listed in the `unreachable` switch attribute.
+Polling is tolerant to partial failures: the bridge stays available while at least one WLED responds, and unreachable devices are listed in the `unreachable` select attribute.
 
 ## Compatibility
 
@@ -90,7 +85,7 @@ A source is a Hyperion JSON endpoint that can drive the bridge's WLED devices. A
 - **Token**: only if Hyperion API authentication is enabled.
 - **Instance**: default `0`, or all instances.
 
-The first source is the one selected by **switch ON**. The second source is selected by **switch OFF**. Every source appears in the `select` dropdown. Sources can be added while their host is off; the integration retries at runtime.
+Every source appears in the `select` dropdown. Sources can be added while their host is off; the integration retries at runtime.
 
 - The integration reads the LED output state first and only changes it when needed.
 - A configured but stopped Hyperion instance is started automatically.
@@ -133,7 +128,7 @@ data:
   option: Free
 ```
 
-The legacy switch still works: ON selects the first source, OFF selects the second source or Free if only one exists.
+
 
 ## Limitations
 

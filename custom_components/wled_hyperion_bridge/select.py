@@ -98,6 +98,14 @@ class HyperionSourceSelect(
             "active_source": self.coordinator.active_source,
             "free_lock": self.coordinator.free_lock,
             "source_error": self.coordinator.source_error,
+            "snapshot_saved": bool(self.coordinator.saved_snapshots),
+            "unreachable": [
+                {
+                    "id": device_id,
+                    "error": self.coordinator.unreachable.get(device_id, ""),
+                }
+                for device_id in self.coordinator.unreachable
+            ],
             "sources": {
                 source_id: {
                     "name": self.coordinator.sources[source_id].get("name"),

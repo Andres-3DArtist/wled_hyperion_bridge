@@ -35,7 +35,7 @@ DEFAULT_HYPERION_INSTANCE = 0
 MAX_HYPERION_INSTANCE = 254
 DEFAULT_NAME = "Hyperion Bridge"
 
-PLATFORMS = ("select", "switch")
+PLATFORMS = ("select",)
 SCAN_INTERVAL = timedelta(seconds=30)
 
 SOURCE_FREE = "free"

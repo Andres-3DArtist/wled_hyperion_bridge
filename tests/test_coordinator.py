@@ -177,30 +177,6 @@ async def test_free_to_primary_saves_snapshot_and_enables() -> None:
     assert store.data["sync_enabled"] is True
 
 
-async def test_switch_maps_primary_then_secondary() -> None:
-    """The legacy switch keeps ON=primary and OFF=secondary."""
-    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
-    rpi = FakeHyperion(led={0: False})
-    pc = FakeHyperion(led={0: False})
-    coord = _coordinator(
-        clients,
-        source_clients={"rpi": rpi, "pc": pc},
-    )
-
-    await coord.async_set_sync_enabled(True)
-    assert coord.sync_enabled is True
-    assert coord.active_source == "rpi"
-    assert rpi.led == {0: True}
-
-    snapshot = dict(coord.saved_snapshots["a:80"])
-    await coord.async_set_sync_enabled(False)
-    assert coord.sync_enabled is False
-    assert coord.active_source == "pc"
-    assert rpi.led == {0: False}
-    assert pc.led == {0: True}
-    assert coord.saved_snapshots["a:80"] == snapshot
-
-
 async def test_source_switch_does_not_overwrite_snapshot() -> None:
     """Switching between sources keeps the Free-state snapshot."""
     clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
@@ -455,12 +431,12 @@ async def test_wled_only_bridge_uses_implicit_source() -> None:
     assert coord.active_source == SOURCE_FREE
     assert coord.primary_source_id == "wled"
 
-    await coord.async_set_sync_enabled(True)
+    await coord.async_set_source("wled")
     assert coord.active_source == "wled"
     assert coord.saved_snapshots["a:80"]["bri"] == 100
     assert clients[0]._state["lor"] == 0
 
-    await coord.async_set_sync_enabled(False)
+    await coord.async_set_source(SOURCE_FREE)
     assert coord.active_source == SOURCE_FREE
     assert coord.saved_snapshots == {}
     assert clients[0]._state["lor"] == 2
