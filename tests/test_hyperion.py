@@ -1,4 +1,4 @@
-"""Tests for the Hyperion TCP JSON API client."""
+﻿"""Tests for the Hyperion TCP JSON API client."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ class FakeHyperionServer:
     ) -> None:
         """Configure per-instance LEDDEVICE state and auth."""
         self.led: dict[int, bool] = dict(led if led is not None else {0: True})
+        self.running: set[int] = set(self.led)
         self.require_auth = require_auth
         self.token = token
         self.requests: list[dict[str, Any]] = []
@@ -80,6 +81,25 @@ class FakeHyperionServer:
                         }
                     elif (
                         command == "instance"
+                        and request.get("subcommand") == "startInstance"
+                    ):
+                        instance = request.get("instance")
+                        if instance in self.led:
+                            self.running.add(instance)
+                            response = {
+                                "command": "instance-startInstance",
+                                "success": True,
+                                "tan": tan,
+                            }
+                        else:
+                            response = {
+                                "command": "instance-startInstance",
+                                "success": False,
+                                "error": f"Hyperion instance [{instance}] does not exist.",
+                                "tan": tan,
+                            }
+                    elif (
+                        command == "instance"
                         and request.get("subcommand") == "switchTo"
                     ):
                         instance = request.get("instance")
@@ -99,27 +119,35 @@ class FakeHyperionServer:
                                 "tan": tan,
                             }
                     elif command == "serverinfo":
-                        response = {
-                            "command": "serverinfo",
-                            "success": True,
-                            "tan": tan,
-                            "info": {
-                                "components": [
-                                    {
-                                        "name": "LEDDEVICE",
-                                        "enabled": self.led.get(current, False),
-                                    }
-                                ],
-                                "instance": [
-                                    {
-                                        "instance": idx,
-                                        "friendly_name": f"Instance {idx}",
-                                        "running": True,
-                                    }
-                                    for idx in sorted(self.led)
-                                ],
-                            },
-                        }
+                        if current not in self.running:
+                            response = {
+                                "command": "serverinfo",
+                                "success": False,
+                                "error": "Instance is not running",
+                                "tan": tan,
+                            }
+                        else:
+                            response = {
+                                "command": "serverinfo",
+                                "success": True,
+                                "tan": tan,
+                                "info": {
+                                    "components": [
+                                        {
+                                            "name": "LEDDEVICE",
+                                            "enabled": self.led.get(current, False),
+                                        }
+                                    ],
+                                    "instance": [
+                                        {
+                                            "instance": idx,
+                                            "friendly_name": f"Instance {idx}",
+                                            "running": idx in self.running,
+                                        }
+                                        for idx in sorted(self.led)
+                                    ],
+                                },
+                            }
                     elif command == "componentstate":
                         state = request.get("componentstate", {})
                         for idx in request.get("instance", [current]):
@@ -187,7 +215,7 @@ async def test_ensure_enables_only_when_off() -> None:
     assert changed == [1]
     writes = [r for r in server.requests if r.get("command") == "componentstate"]
     assert len(writes) == 1
-    assert writes[0]["instance"] == [1]
+    assert "instance" not in writes[0]
     assert writes[0]["componentstate"] == {"component": "LEDDEVICE", "state": True}
     assert server.led == {0: True, 1: True}
 
@@ -218,7 +246,7 @@ async def test_ensure_disables_only_when_on() -> None:
     assert changed == [0]
     writes = [r for r in server.requests if r.get("command") == "componentstate"]
     assert len(writes) == 1
-    assert writes[0]["instance"] == [0]
+    assert "instance" not in writes[0]
     assert writes[0]["componentstate"] == {"component": "LEDDEVICE", "state": False}
     assert server.led == {0: False, 1: False}
 
@@ -238,6 +266,30 @@ async def test_ensure_disabled_writes_nothing_when_already_off() -> None:
     assert changed == []
     assert [r for r in server.requests if r.get("command") == "componentstate"] == []
 
+
+async def test_read_starts_stopped_instance() -> None:
+    """A stopped configured instance is started before it is used."""
+    server = FakeHyperionServer(led={0: True, 1: False})
+    server.running.discard(1)
+    port = await server.start()
+    try:
+        state = await HyperionClient(
+            host="127.0.0.1", port=port
+        ).async_read_led_state([1])
+    finally:
+        await server.stop()
+
+    assert state == {1: False}
+    assert 1 in server.running
+    starts = [
+        r
+        for r in server.requests
+        if r.get("command") == "instance"
+        and r.get("subcommand") == "startInstance"
+    ]
+    assert starts == [
+        {"command": "instance", "subcommand": "startInstance", "instance": 1, "tan": 2}
+    ]
 
 async def test_login_with_token() -> None:
     """Client logs in before reading when a token is configured."""

@@ -773,3 +773,50 @@ async def test_poll_enables_external_when_pc_mode() -> None:
 
     assert external.led == {0: True}
     assert coord.external_hyperion_state["reachable"] is True
+
+
+async def test_poll_reconciles_managed_and_external_in_pc_mode() -> None:
+    """PC mode disables the RPi, enables the PC and reopens WLED."""
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    managed = FakeHyperion(led={0: True})
+    external = FakeHyperion(led={0: False})
+    coord = _coordinator(
+        clients,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        hyperion=managed,
+        hyperion_config=_hyperion_config(),
+        external_hyperion=external,
+        external_hyperion_config=_hyperion_config(),
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+
+    await coord._async_update_data()
+
+    assert managed.led == {0: False}
+    assert external.led == {0: True}
+    assert clients[0].posts[-1] == {"lor": 0}
+    assert clients[0]._state["lor"] == 0
+
+
+async def test_poll_reconciles_managed_and_external_in_rpi_mode() -> None:
+    """RPi mode enables the RPi, mutes the PC and reopens WLED."""
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    managed = FakeHyperion(led={0: False})
+    external = FakeHyperion(led={0: True})
+    coord = _coordinator(
+        clients,
+        devices=[{"id": "a:80", "name": "A", "host": "a", "port": 80}],
+        hyperion=managed,
+        hyperion_config=_hyperion_config(),
+        external_hyperion=external,
+        external_hyperion_config=_hyperion_config(),
+        off_behavior=OFF_BEHAVIOR_EXTERNAL,
+    )
+    coord.sync_enabled = True
+
+    await coord._async_update_data()
+
+    assert managed.led == {0: True}
+    assert external.led == {0: False}
+    assert clients[0].posts[-1] == {"lor": 0}
+    assert clients[0]._state["lor"] == 0

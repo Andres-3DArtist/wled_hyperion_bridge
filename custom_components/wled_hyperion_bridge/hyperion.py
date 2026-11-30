@@ -137,7 +137,7 @@ class HyperionClient:
                 states[target] = enabled
                 if enabled:
                     continue
-                await session.async_set_led_enabled(target, True)
+                await session.async_set_led_enabled(True)
                 states[target] = True
                 changed.append(target)
             return states, changed
@@ -161,7 +161,7 @@ class HyperionClient:
                 states[target] = enabled
                 if not enabled:
                     continue
-                await session.async_set_led_enabled(target, False)
+                await session.async_set_led_enabled(False)
                 states[target] = False
                 changed.append(target)
             return states, changed
@@ -311,20 +311,50 @@ class _HyperionSession:
         ]
         return running or [DEFAULT_HYPERION_INSTANCE]
 
+    async def async_start_instance(self, instance: int) -> None:
+        """Start a configured but stopped Hyperion instance."""
+        response = await self._request(
+            {
+                "command": "instance",
+                "subcommand": "startInstance",
+                "instance": instance,
+            }
+        )
+        if not response.get("success"):
+            error = str(response.get("error") or "start failed")
+            if "uthoriz" in error.lower():
+                raise HyperionAuthError(
+                    "Hyperion requires API authentication: set a token "
+                    f"({error})"
+                )
+            raise HyperionInstanceError(
+                f"Cannot start Hyperion instance {instance}: {error}"
+            )
+        for _ in range(10):
+            if instance in await self.async_running_instances():
+                return
+            await asyncio.sleep(0.1)
+        raise HyperionInstanceError(
+            f"Hyperion instance {instance} did not start"
+        )
+
     async def async_resolve_targets(self, instances: list[int]) -> list[int]:
-        """Map [] (all) to running instances; validate explicit ones."""
+        """Map [] (all) to running instances and start explicit stopped ones."""
         if instances:
+            running = await self.async_running_instances()
+            for instance in instances:
+                if instance not in running:
+                    await self.async_start_instance(instance)
             return list(instances)
         targets = await self.async_running_instances()
         _LOGGER.debug("Hyperion all-instances resolved to %s", targets)
         return targets
 
-    async def async_set_led_enabled(self, instance: int, enabled: bool) -> None:
-        """Set LEDDEVICE state for one instance."""
+    async def async_set_led_enabled(self, enabled: bool) -> None:
+        """Set LEDDEVICE state for the session's current instance."""
         response = await self._request(
             {
                 "command": "componentstate",
-                "instance": [instance],
                 "componentstate": {"component": LEDDEVICE_COMPONENT, "state": enabled},
             }
         )

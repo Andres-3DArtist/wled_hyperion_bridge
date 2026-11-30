@@ -128,6 +128,7 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
                     len(off_ids),
                 )
 
+        self.data = data
         await self._async_poll_hyperion()
         return data
 
@@ -196,56 +197,99 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
         }
 
     async def _async_enforce_source_arbitration(self) -> None:
-        """Keep exactly one managed Hyperion output enabled."""
-        if (
-            self.external_hyperion is None
-            or self.external_hyperion_state.get("reachable") is not True
-        ):
-            return
-        led = self.external_hyperion_state.get("led")
-        if not isinstance(led, dict) or not led:
-            return
-        targets = self._external_hyperion_targets()
-
+        """Reconcile both managed outputs and the WLED realtime gate."""
         if self.sync_enabled:
-            if not any(led.values()):
-                return
-            try:
-                result = await self.external_hyperion.async_ensure_led_disabled(targets)
-                states, changed = result
-            except HyperionAPIError as err:
-                _LOGGER.debug(
-                    "Bridge %s: could not mute external Hyperion: %s", self.name, err
-                )
-                self.external_hyperion_state = {
-                    "configured": True,
-                    "reachable": False,
-                    "led": {},
-                    "error": str(err),
-                }
-                return
-            self.external_hyperion_state = {
-                "configured": True,
-                "reachable": True,
-                "led": states,
-            }
-            if changed:
-                _LOGGER.info(
-                    "Bridge %s: muted external Hyperion LED output on instances %s",
-                    self.name,
-                    changed,
-                )
+            managed_ok = await self._async_apply_managed_output(True)
+            external_ok = await self._async_apply_external_output(False)
+            if managed_ok and external_ok:
+                await self._async_ensure_lor_zero()
             return
 
-        if self.off_behavior != OFF_BEHAVIOR_EXTERNAL or all(led.values()):
+        if self.off_behavior != OFF_BEHAVIOR_EXTERNAL:
             return
+        if self.external_error is not None:
+            return
+        managed_ok = await self._async_apply_managed_output(False)
+        external_ok = await self._async_apply_external_output(True)
+        if managed_ok and external_ok:
+            await self._async_ensure_lor_zero()
+
+    async def _async_apply_managed_output(self, enabled: bool) -> bool:
+        """Ensure the managed Hyperion output matches the selected mode."""
+        if self.hyperion is None:
+            return True
+        if self.hyperion_state.get("reachable") is not True:
+            return False
+        led = self.hyperion_state.get("led")
+        if not isinstance(led, dict) or not led:
+            return False
+        if enabled and all(led.values()):
+            return True
+        if not enabled and not any(led.values()):
+            return True
         try:
-            states, changed = await self.external_hyperion.async_ensure_led_enabled(
-                targets
-            )
+            if enabled:
+                states, changed = await self.hyperion.async_ensure_led_enabled(
+                    self._hyperion_targets()
+                )
+            else:
+                states, changed = await self.hyperion.async_ensure_led_disabled(
+                    self._hyperion_targets()
+                )
         except HyperionAPIError as err:
             _LOGGER.debug(
-                "Bridge %s: could not enable external Hyperion: %s", self.name, err
+                "Bridge %s: could not set managed Hyperion output: %s",
+                self.name,
+                err,
+            )
+            self.hyperion_state = {
+                "configured": True,
+                "reachable": False,
+                "led": {},
+                "error": str(err),
+            }
+            return False
+        self.hyperion_state = {
+            "configured": True,
+            "reachable": True,
+            "led": states,
+        }
+        if changed:
+            _LOGGER.info(
+                "Bridge %s: %s managed Hyperion LED output on instances %s",
+                self.name,
+                "enabled" if enabled else "disabled",
+                changed,
+            )
+        return True
+
+    async def _async_apply_external_output(self, enabled: bool) -> bool:
+        """Ensure the external Hyperion output matches the selected mode."""
+        if self.external_hyperion is None:
+            return True
+        if self.external_hyperion_state.get("reachable") is not True:
+            return True
+        led = self.external_hyperion_state.get("led")
+        if not isinstance(led, dict) or not led:
+            return True
+        if enabled and all(led.values()):
+            return True
+        if not enabled and not any(led.values()):
+            return True
+        try:
+            if enabled:
+                states, changed = await self.external_hyperion.async_ensure_led_enabled(
+                    self._external_hyperion_targets()
+                )
+            else:
+                states, changed = await self.external_hyperion.async_ensure_led_disabled(
+                    self._external_hyperion_targets()
+                )
+        except HyperionAPIError as err:
+            _LOGGER.debug(
+                "Bridge %s: could not set external Hyperion output: %s",
+                self.name,
+                err,
             )
             self.external_hyperion_state = {
                 "configured": True,
@@ -253,7 +297,7 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
                 "led": {},
                 "error": str(err),
             }
-            return
+            return False
         self.external_hyperion_state = {
             "configured": True,
             "reachable": True,
@@ -261,10 +305,33 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
         }
         if changed:
             _LOGGER.info(
-                "Bridge %s: enabled external Hyperion LED output on instances %s",
+                "Bridge %s: %s external Hyperion LED output on instances %s",
                 self.name,
+                "enabled" if enabled else "disabled",
                 changed,
             )
+        return True
+
+    async def _async_ensure_lor_zero(self) -> None:
+        """Reopen WLED realtime once the selected source is ready."""
+        if not self.data:
+            return
+        if not any(
+            state.get("lor", LIVE_OVERRIDE_OFF) != LIVE_OVERRIDE_OFF
+            for state in self.data.values()
+        ):
+            return
+        errors = await self._async_post_all(
+            {"lor": LIVE_OVERRIDE_OFF}, raise_on_error=False
+        )
+        if errors:
+            _LOGGER.debug(
+                "Bridge %s: could not restore lor=0: %s",
+                self.name,
+                "; ".join(errors),
+            )
+        else:
+            _LOGGER.info("Bridge %s: restored lor=0 for selected source", self.name)
 
     async def async_load_saved_snapshot(self) -> None:
         """Load persisted WLED state snapshots."""

@@ -102,7 +102,8 @@ When configured:
 
 - **Bridge ON** mutes the external output before enabling the RPi output.
 - **Bridge OFF** disables the RPi, restores WLED, enables the external output, then sets `lor=0`.
-- Polling re-asserts the selected source if the other output changes later (within about 30 seconds).
+- If the selected Hyperion instance is configured but stopped, the integration starts it automatically.
+- Polling reconciles both outputs and reopens WLED (`lor=0`) when the selected source is ready (within about 30 seconds).
 
 If the external host is unreachable when turning **on**, the PC is assumed off and the RPi proceeds. If it is unreachable when turning **off**, WLED is released so the PC can start later. Authentication or API errors fall back to locking WLED and are visible in `external_error` and the `external_hyperion` switch attributes.
 
