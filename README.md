@@ -1,6 +1,4 @@
-# WLED Hyperion Bridge
-
-> ⚠️ **Beta / pre-release:** this branch is a test build for the new `external` realtime mode. Do not install it unless you are testing. Use the stable release for normal use, and back up Home Assistant before installing.
+﻿# WLED Hyperion Bridge
 
 [![GitHub release](https://img.shields.io/github/v/release/Andres-3DArtist/wled_hyperion_bridge)](https://github.com/Andres-3DArtist/wled_hyperion_bridge/releases/latest)
 [![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
@@ -153,7 +151,7 @@ See [SECURITY.md](SECURITY.md) for how to report vulnerabilities.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Andres-3DArtist.
+MIT â€” see [LICENSE](LICENSE). Copyright (c) 2026 Andres-3DArtist.
 
 ## Notes
 
