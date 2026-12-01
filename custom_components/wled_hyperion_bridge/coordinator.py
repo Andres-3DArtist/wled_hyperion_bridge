@@ -13,18 +13,18 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import WLEDClient
 from .const import (
-    CONF_HYPERION,
     LIVE_OVERRIDE_OFF,
     LIVE_OVERRIDE_UNTIL_REBOOT,
+    SOURCE_FREE,
 )
-from .hyperion import HyperionAPIError, HyperionClient
+from .hyperion import HyperionAPIError, HyperionClient, HyperionConnectionError
 from .snapshot import build_restorable_snapshot
 
 _LOGGER = logging.getLogger(__name__)
 
 
 class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
-    """Coordinate WLED state and Hyperion sync control for one zone."""
+    """Coordinate WLED state and configurable realtime sources."""
 
     def __init__(
         self,
@@ -34,8 +34,9 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
         store: Store[dict[str, object]],
         name: str,
         update_interval,
-        hyperion: HyperionClient | None = None,
-        hyperion_config: dict[str, Any] | None = None,
+        sources: list[dict[str, Any]],
+        source_clients: dict[str, HyperionClient | None],
+        free_lock: bool = True,
     ) -> None:
         """Initialize coordinator."""
         super().__init__(
@@ -47,20 +48,83 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
         self.clients = clients
         self.devices = devices
         self.store = store
-        self.saved_snapshots: dict[str, dict[str, Any]] = {}
-        self.sync_enabled = False
-        self.unreachable: dict[str, str] = {}
-        self.hyperion = hyperion
-        self.hyperion_config = hyperion_config
-        self.hyperion_state: dict[str, Any] = {
-            "configured": hyperion is not None,
-            "reachable": None,
-            "led": {},
+        self.sources = {source["id"]: source for source in sources}
+        self.source_clients = dict(source_clients)
+        self.source_states: dict[str, dict[str, Any]] = {
+            source_id: {"configured": True, "reachable": None, "led": {}}
+            for source_id in self.sources
         }
+        self.free_lock = bool(free_lock)
+        self.active_source = SOURCE_FREE
+        self.source_error: str | None = None
+        self.saved_snapshots: dict[str, dict[str, Any]] = {}
+        self.unreachable: dict[str, str] = {}
         self._sync_lock = asyncio.Lock()
 
+        if not self.sources:
+            self.sources["wled"] = {
+                "id": "wled",
+                "name": "WLED",
+                "host": None,
+                "port": 0,
+                "token": None,
+                "instances": [],
+            }
+            self.source_clients["wled"] = None
+            self.source_states["wled"] = {
+                "configured": True,
+                "reachable": True,
+                "led": {},
+            }
+
+        self.source_order = list(self.sources)
+        self.primary_source_id = self.source_order[0]
+
+    @property
+    def sync_enabled(self) -> bool:
+        """Return true when the primary source is selected (legacy stores)."""
+        return self.active_source == self.primary_source_id
+
+    @property
+    def external_error(self) -> str | None:
+        """Return the last source error (legacy attribute)."""
+        return self.source_error
+
+    def _source_targets(self, source_id: str) -> list[int]:
+        """Return target instances for one source."""
+        return list(self.sources.get(source_id, {}).get("instances", []))
+
+    def _source_name(self, source_id: str) -> str:
+        """Return a human-readable source name."""
+        return str(self.sources.get(source_id, {}).get("name", source_id))
+
+    def _source_is_on(self, source_id: str) -> bool:
+        """Return true when a source is reachable and any instance is on."""
+        if self.source_clients.get(source_id) is None:
+            return False
+        state = self.source_states.get(source_id, {})
+        led = state.get("led")
+        return (
+            state.get("reachable") is True
+            and isinstance(led, dict)
+            and any(led.values())
+        )
+
+    def _source_is_ready(self, source_id: str) -> bool:
+        """Return true when every target instance of a source is on."""
+        if self.source_clients.get(source_id) is None:
+            return True
+        state = self.source_states.get(source_id, {})
+        led = state.get("led")
+        return (
+            state.get("reachable") is True
+            and isinstance(led, dict)
+            and bool(led)
+            and all(led.values())
+        )
+
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
-        """Fetch current WLED state for all bridge members."""
+        """Fetch WLED state and reconcile the selected source."""
         results = await asyncio.gather(
             *(client.async_get_state() for client in self.clients),
             return_exceptions=True,
@@ -88,14 +152,9 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
                 ),
             )
 
-        # Only fail the refresh when *all* members are down so one bad
-        # device does not take the whole bridge offline.
         if not data:
             raise UpdateFailed("; ".join(unreachable.values()) or "no WLED data")
 
-        # NOTE: sync state is owned by our snapshots, not by `lor`. A fresh
-        # WLED reports lor=0 (realtime allowed), so deriving sync from `lor`
-        # would show a never-enabled bridge as ON. Log divergence instead.
         if self.saved_snapshots:
             off_ids = [
                 device_id
@@ -110,38 +169,158 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
                     len(off_ids),
                 )
 
-        await self._async_poll_hyperion()
+        self.data = data
+        await self._async_poll_sources()
+        await self._async_enforce_active_source()
         return data
 
-    def _hyperion_targets(self) -> list[int]:
-        """Return target Hyperion instances ([] means all)."""
-        if self.hyperion is None or self.hyperion_config is None:
-            return []
-        return list(self.hyperion_config.get("instances", []))
+    async def _async_poll_sources(self) -> None:
+        """Refresh all configured source states without failing the poll."""
+        for source_id, client in self.source_clients.items():
+            if client is None:
+                continue
+            try:
+                led = await client.async_read_led_state(self._source_targets(source_id))
+            except HyperionAPIError as err:
+                self.source_states[source_id] = {
+                    "configured": True,
+                    "reachable": False,
+                    "led": {},
+                    "error": str(err),
+                }
+                if source_id == self.active_source:
+                    _LOGGER.warning(
+                        "Bridge %s: active source %s unreachable: %s",
+                        self.name,
+                        self._source_name(source_id),
+                        err,
+                    )
+                else:
+                    _LOGGER.debug(
+                        "Bridge %s: source %s unreachable: %s",
+                        self.name,
+                        self._source_name(source_id),
+                        err,
+                    )
+                continue
+            self.source_states[source_id] = {
+                "configured": True,
+                "reachable": True,
+                "led": led,
+            }
 
-    async def _async_poll_hyperion(self) -> None:
-        """Refresh Hyperion LED output state without failing the poll."""
-        if self.hyperion is None:
-            return
+    async def _async_apply_source(self, source_id: str, enabled: bool) -> bool:
+        """Ensure one source matches the desired LEDDEVICE state."""
+        client = self.source_clients.get(source_id)
+        if client is None:
+            return True
+        state = self.source_states.get(source_id, {})
+        if state.get("reachable") is not True:
+            return False
+        led = state.get("led")
+        if not isinstance(led, dict) or not led:
+            return False
+        if enabled and all(led.values()):
+            return True
+        if not enabled and not any(led.values()):
+            return True
         try:
-            led = await self.hyperion.async_read_led_state(self._hyperion_targets())
+            if enabled:
+                states, changed = await client.async_ensure_led_enabled(
+                    self._source_targets(source_id)
+                )
+            else:
+                states, changed = await client.async_ensure_led_disabled(
+                    self._source_targets(source_id)
+                )
         except HyperionAPIError as err:
-            _LOGGER.warning("Bridge %s: Hyperion unreachable: %s", self.name, err)
-            self.hyperion_state = {
+            self.source_states[source_id] = {
                 "configured": True,
                 "reachable": False,
                 "led": {},
                 "error": str(err),
             }
-            return
-        self.hyperion_state = {
+            if source_id == self.active_source:
+                _LOGGER.warning(
+                    "Bridge %s: could not set source %s: %s",
+                    self.name,
+                    self._source_name(source_id),
+                    err,
+                )
+            else:
+                _LOGGER.debug(
+                    "Bridge %s: could not set source %s: %s",
+                    self.name,
+                    self._source_name(source_id),
+                    err,
+                )
+            return False
+        self.source_states[source_id] = {
             "configured": True,
             "reachable": True,
-            "led": led,
+            "led": states,
         }
+        if changed:
+            _LOGGER.info(
+                "Bridge %s: %s source %s on instances %s",
+                self.name,
+                "enabled" if enabled else "disabled",
+                self._source_name(source_id),
+                changed,
+            )
+        return True
+
+    async def _async_enforce_active_source(self) -> None:
+        """Reconcile every source and the WLED realtime gate."""
+        if self.active_source not in self.sources and self.active_source != SOURCE_FREE:
+            self.active_source = SOURCE_FREE
+        for source_id in self.sources:
+            if source_id == self.active_source:
+                continue
+            await self._async_apply_source(source_id, False)
+        if self.active_source != SOURCE_FREE:
+            await self._async_apply_source(self.active_source, True)
+
+        if self.active_source == SOURCE_FREE:
+            if self.source_error is not None:
+                await self._async_ensure_lor(LIVE_OVERRIDE_UNTIL_REBOOT)
+                return
+            if all(not self._source_is_on(source_id) for source_id in self.sources):
+                await self._async_ensure_lor(
+                    LIVE_OVERRIDE_UNTIL_REBOOT if self.free_lock else LIVE_OVERRIDE_OFF
+                )
+            else:
+                await self._async_ensure_lor(LIVE_OVERRIDE_UNTIL_REBOOT)
+            return
+
+        if self._source_is_ready(self.active_source) and all(
+            not self._source_is_on(source_id)
+            for source_id in self.sources
+            if source_id != self.active_source
+        ):
+            await self._async_ensure_lor(LIVE_OVERRIDE_OFF)
+
+    async def _async_ensure_lor(self, value: int) -> None:
+        """Set the WLED realtime gate when it differs."""
+        if not self.data:
+            return
+        if not any(
+            state.get("lor", LIVE_OVERRIDE_OFF) != value for state in self.data.values()
+        ):
+            return
+        errors = await self._async_post_all({"lor": value}, raise_on_error=False)
+        if errors:
+            _LOGGER.debug(
+                "Bridge %s: could not set lor=%s: %s",
+                self.name,
+                value,
+                "; ".join(errors),
+            )
+        else:
+            _LOGGER.info("Bridge %s: set lor=%s", self.name, value)
 
     async def async_load_saved_snapshot(self) -> None:
-        """Load persisted WLED state snapshots."""
+        """Load persisted source selection and WLED snapshots."""
         stored = await self.store.async_load()
         if not stored:
             return
@@ -158,87 +337,188 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
             if isinstance(snapshot, dict) and self.devices:
                 self.saved_snapshots = {self.devices[0]["id"]: snapshot}
 
-        self.sync_enabled = bool(self.saved_snapshots)
+        active = stored.get("active_source")
+        if not isinstance(active, str):
+            active = (
+                self.primary_source_id if stored.get("sync_enabled") else SOURCE_FREE
+            )
+        elif active not in self.sources and active != SOURCE_FREE:
+            active = SOURCE_FREE
+        self.active_source = active
+        if active == SOURCE_FREE:
+            self.saved_snapshots = {}
 
-    async def async_set_sync_enabled(self, enabled: bool) -> None:
-        """Enable or disable Hyperion realtime sync handling."""
+    async def async_set_source(self, target: str) -> None:
+        """Select Free or one configured realtime source."""
         async with self._sync_lock:
-            if enabled:
-                await self._async_enable_sync()
+            if target not in self.sources and target != SOURCE_FREE:
+                raise HomeAssistantError(f"Unknown realtime source: {target}")
+            if target == self.active_source:
+                return
+            if target == SOURCE_FREE:
+                await self._async_transition_free()
             else:
-                await self._async_disable_sync()
+                await self._async_transition_source(target)
 
         await self.async_request_refresh()
 
-    async def _async_enable_sync(self) -> None:
-        """Allow all WLED members to accept Hyperion DDP realtime data."""
-        if self.sync_enabled and self.saved_snapshots:
-            _LOGGER.debug("Bridge %s already in sync; ensuring lor=0", self.name)
-            await self._async_post_all({"lor": LIVE_OVERRIDE_OFF})
+    async def _async_transition_source(self, target: str) -> None:
+        """Switch from Free or another source to the target source."""
+        previous = self.active_source
+        if previous == SOURCE_FREE:
+            await self._async_capture_snapshot()
+
+        errors: list[str] = []
+        for source_id in self.sources:
+            if source_id == target:
+                continue
+            errors.extend(await self._async_disable_for_transition(source_id))
+        if errors:
+            self.source_error = "; ".join(errors)
+            await self._async_save_store()
+            raise HomeAssistantError(self.source_error)
+
+        try:
+            await self._async_enable_for_transition(target)
+        except HomeAssistantError as err:
+            if previous != SOURCE_FREE:
+                try:
+                    await self._async_enable_for_transition(previous)
+                except HomeAssistantError as rollback_err:
+                    self.source_error = f"{err}; rollback: {rollback_err}"
+                    await self._async_ensure_lor(LIVE_OVERRIDE_UNTIL_REBOOT)
+                    await self._async_save_store()
+                    raise HomeAssistantError(self.source_error) from err
+            self.source_error = str(err)
+            await self._async_save_store()
+            raise
+
+        self.active_source = target
+        self.source_error = None
+        await self._async_ensure_lor(LIVE_OVERRIDE_OFF)
+        await self._async_save_store()
+        self.async_update_listeners()
+
+    async def _async_transition_free(self) -> None:
+        """Disable every source, restore WLED and release it."""
+        errors: list[str] = []
+        for source_id in self.sources:
+            errors.extend(await self._async_disable_for_transition(source_id))
+        errors.extend(await self._async_restore_saved_state())
+
+        if errors:
+            await self._async_ensure_lor(LIVE_OVERRIDE_UNTIL_REBOOT)
+            self.active_source = SOURCE_FREE
+            self.source_error = "; ".join(errors)
+            self.saved_snapshots = {}
+            await self._async_save_store()
+            self.async_update_listeners()
             return
+
+        await self._async_ensure_lor(
+            LIVE_OVERRIDE_UNTIL_REBOOT if self.free_lock else LIVE_OVERRIDE_OFF
+        )
+        self.active_source = SOURCE_FREE
+        self.source_error = None
+        self.saved_snapshots = {}
+        await self._async_save_store()
+        self.async_update_listeners()
+
+    async def _async_capture_snapshot(self) -> None:
+        """Capture WLED state before entering a source from Free."""
         states = await self._async_read_all()
         self.saved_snapshots = {
             device["id"]: build_restorable_snapshot(state)
             for device, state in zip(self.devices, states, strict=True)
         }
-        await self._async_save_snapshot(sync_enabled=True)
-        _LOGGER.debug(
-            "Bridge %s: snapshots saved for %d devices, enabling sync",
-            self.name,
-            len(self.saved_snapshots),
-        )
-        await self._async_post_all({"lor": LIVE_OVERRIDE_OFF})
-        # Optimistic flip: WLED already reacts to lor, so update the switch
-        # now instead of making it wait for Hyperion + the final refresh.
-        self.sync_enabled = True
-        self.async_update_listeners()
-        try:
-            await self._async_ensure_hyperion_output()
-        except HomeAssistantError:
-            self.sync_enabled = False
-            self.async_update_listeners()
-            raise
+        await self._async_save_store()
 
-    async def _async_ensure_hyperion_output(self) -> None:
-        """Enable Hyperion LEDDEVICE output on targets that have it off.
-
-        Hyperion itself is left running otherwise; a bridge OFF never touches
-        it. Failures raise so the switch does not claim success while the
-        LEDs stay dark.
-        """
-        if self.hyperion is None:
-            return
-        targets = self._hyperion_targets()
+    async def _async_disable_for_transition(self, source_id: str) -> list[str]:
+        """Disable a source before enabling another; connection errors are safe."""
+        client = self.source_clients.get(source_id)
+        if client is None:
+            return []
         try:
-            states, changed = await self.hyperion.async_ensure_led_enabled(targets)
-        except HyperionAPIError as err:
-            self.hyperion_state = {
+            states, changed = await client.async_ensure_led_disabled(
+                self._source_targets(source_id)
+            )
+        except HyperionConnectionError as err:
+            self.source_states[source_id] = {
                 "configured": True,
                 "reachable": False,
                 "led": {},
                 "error": str(err),
             }
-            raise HomeAssistantError(f"Hyperion output could not be enabled: {err}") from err
-        self.hyperion_state = {
+            _LOGGER.debug(
+                "Bridge %s: source %s unreachable; assuming it is off",
+                self.name,
+                self._source_name(source_id),
+            )
+            return []
+        except HyperionAPIError as err:
+            self.source_states[source_id] = {
+                "configured": True,
+                "reachable": False,
+                "led": {},
+                "error": str(err),
+            }
+            return [f"{self._source_name(source_id)}: {err}"]
+        self.source_states[source_id] = {
             "configured": True,
             "reachable": True,
             "led": states,
         }
         if changed:
-            _LOGGER.debug(
-                "Bridge %s: enabled Hyperion LED output on instances %s",
+            _LOGGER.info(
+                "Bridge %s: disabled source %s on instances %s",
                 self.name,
+                self._source_name(source_id),
+                changed,
+            )
+        return []
+
+    async def _async_enable_for_transition(self, source_id: str) -> None:
+        """Enable a source and raise a user-facing error on failure."""
+        client = self.source_clients.get(source_id)
+        if client is None:
+            return
+        try:
+            states, changed = await client.async_ensure_led_enabled(
+                self._source_targets(source_id)
+            )
+        except HyperionAPIError as err:
+            self.source_states[source_id] = {
+                "configured": True,
+                "reachable": False,
+                "led": {},
+                "error": str(err),
+            }
+            raise HomeAssistantError(f"{self._source_name(source_id)}: {err}") from err
+        self.source_states[source_id] = {
+            "configured": True,
+            "reachable": True,
+            "led": states,
+        }
+        if changed:
+            _LOGGER.info(
+                "Bridge %s: enabled source %s on instances %s",
+                self.name,
+                self._source_name(source_id),
                 changed,
             )
 
-    async def _async_disable_sync(self) -> None:
-        """Ignore realtime input and restore saved WLED state on all members."""
-        _LOGGER.debug("Bridge %s: disabling sync", self.name)
-        errors = await self._async_post_all(
-            {"lor": LIVE_OVERRIDE_UNTIL_REBOOT, "live": False},
-            raise_on_error=False,
+    async def _async_save_store(self) -> None:
+        """Persist the selected source and saved WLED snapshots."""
+        await self.store.async_save(
+            {
+                "active_source": self.active_source,
+                "sync_enabled": self.sync_enabled,
+                "snapshots": self.saved_snapshots,
+            }
         )
 
+    async def _async_restore_saved_state(self) -> list[str]:
+        """Restore saved WLED snapshots and return grouped errors."""
         restore_devices: list[dict[str, Any]] = []
         restore_clients: list[WLEDClient] = []
         restore_payloads: list[dict[str, Any]] = []
@@ -250,35 +530,14 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
             restore_clients.append(client)
             restore_payloads.append(snapshot)
 
-        if restore_payloads:
-            errors.extend(
-                await self._async_post_many(
-                    restore_clients,
-                    restore_devices,
-                    restore_payloads,
-                    "restore state",
-                    raise_on_error=False,
-                )
-            )
-
-        if errors:
-            await self._async_save_snapshot(sync_enabled=True)
-            raise HomeAssistantError("; ".join(errors))
-
-        self.sync_enabled = False
-        self.saved_snapshots = {}
-        await self.store.async_remove()
-        # Optimistic flip: WLED already restored, update the switch now
-        # instead of making it wait for the final refresh.
-        self.async_update_listeners()
-
-    async def _async_save_snapshot(self, sync_enabled: bool) -> None:
-        """Persist the current saved snapshots."""
-        await self.store.async_save(
-            {
-                "sync_enabled": sync_enabled,
-                "snapshots": self.saved_snapshots,
-            }
+        if not restore_payloads:
+            return []
+        return await self._async_post_many(
+            restore_clients,
+            restore_devices,
+            restore_payloads,
+            "restore state",
+            raise_on_error=False,
         )
 
     async def _async_read_all(self) -> list[dict[str, Any]]:
@@ -298,8 +557,7 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
 
         if errors:
             raise HomeAssistantError(
-                "Failed to read state for WLED bridge members: "
-                + "; ".join(errors)
+                "Failed to read state for WLED bridge members: " + "; ".join(errors)
             )
 
         return states

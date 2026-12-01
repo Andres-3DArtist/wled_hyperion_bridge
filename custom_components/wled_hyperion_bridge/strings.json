@@ -73,9 +73,43 @@
     "step": {
       "init": {
         "title": "Manage {bridge}",
-        "description": "Add or remove WLED devices, or configure Hyperion output control.",
+        "description": "Add or remove WLED devices, manage realtime Hyperion sources, or configure Free mode.",
         "data": {
           "action": "Action"
+        }
+      },
+      "add_source": {
+        "title": "Add realtime source to {bridge}",
+        "description": "Add a Hyperion JSON endpoint. It can be saved while the device is off; the integration retries at runtime.",
+        "data": {
+          "name": "Source name",
+          "host": "Hyperion host",
+          "port": "Hyperion JSON port",
+          "token": "API token (if required)",
+          "all_instances": "All instances",
+          "instance": "Instance"
+        }
+      },
+      "remove_source": {
+        "title": "Remove realtime source from {bridge}",
+        "description": "Select the sources to remove. Removing all leaves a WLED-only bridge.",
+        "data": {
+          "source_ids": "Realtime sources"
+        }
+      },
+      "rename_source": {
+        "title": "Rename realtime source in {bridge}",
+        "description": "The name is used in the source dropdown and in dashboards.",
+        "data": {
+          "id": "Source",
+          "name": "New name"
+        }
+      },
+      "free_mode": {
+        "title": "Free mode for {bridge}",
+        "description": "Free disables every managed source and restores WLED. Enable the lock to make WLED ignore realtime data while Free.",
+        "data": {
+          "free_lock": "Lock WLED realtime in Free"
         }
       },
       "add_device": {
@@ -104,6 +138,24 @@
           "all_instances": "All instances",
           "instance": "Instance"
         }
+      },
+      "external_hyperion": {
+        "title": "External Hyperion for {bridge}",
+        "description": "Optional. Hyperion on another machine, for example a gaming PC. The bridge mutes it when ON and enables it when OFF. Leave the host empty to remove it. It can be saved while the PC is off; the integration retries when it is reachable.",
+        "data": {
+          "host": "Hyperion host",
+          "port": "Hyperion JSON port",
+          "token": "API token (if required)",
+          "all_instances": "All instances",
+          "instance": "Instance"
+        }
+      },
+      "behavior": {
+        "title": "Realtime access for {bridge}",
+        "description": "Choose what happens to WLED when Hyperion Sync is off. Lock WLED keeps it ignoring realtime data. Allow external realtime disables the linked Hyperion output and sets lor=0 so another sender can drive the LEDs.",
+        "data": {
+          "off_behavior": "When the bridge is off"
+        }
       }
     },
     "error": {
@@ -117,13 +169,15 @@
       "hyperion_unauthorized": "Hyperion rejected the API token (or one is required).",
       "hyperion_error": "Hyperion returned an error. Check host, instance and logs.",
       "no_selection": "Select at least one device to remove.",
-      "keep_one_device": "A bridge needs at least one WLED device."
+      "keep_one_device": "A bridge needs at least one WLED device.",
+      "invalid_source_name": "Invalid source name. Do not use 'Free'.",
+      "duplicate_source_name": "Another source already uses this name."
     }
   },
   "entity": {
-    "switch": {
-      "hyperion_sync": {
-        "name": "Hyperion Sync"
+    "select": {
+      "source": {
+        "name": "Source"
       }
     }
   }

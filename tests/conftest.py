@@ -159,6 +159,9 @@ def _install() -> None:
         def __init__(self, *args, **kwargs):
             pass
 
+        def __call__(self, value):
+            return value
+
     selector_mod.AreaSelector = _Base
     selector_mod.SelectSelector = _Base
     selector_mod.SelectSelectorConfig = _Base

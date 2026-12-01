@@ -26,10 +26,11 @@ async def async_get_config_entry_diagnostics(
             "area_id": entry.data.get("area_id"),
         },
         "wled_devices": diag.async_redact_data(coordinator.devices, TO_REDACT),
-        "hyperion": diag.async_redact_data(
-            coordinator.hyperion_config, TO_REDACT
-        ),
-        "hyperion_state": coordinator.hyperion_state,
+        "sources": diag.async_redact_data(coordinator.sources, TO_REDACT),
+        "source_states": coordinator.source_states,
+        "active_source": coordinator.active_source,
+        "free_lock": coordinator.free_lock,
+        "source_error": coordinator.source_error,
         "last_update_success": coordinator.last_update_success,
         "sync_enabled": coordinator.sync_enabled,
         "snapshot_saved": bool(coordinator.saved_snapshots),
