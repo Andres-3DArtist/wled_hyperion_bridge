@@ -177,6 +177,21 @@ async def test_free_to_primary_saves_snapshot_and_enables() -> None:
     assert store.data["sync_enabled"] is True
 
 
+async def test_enter_source_turns_wled_on() -> None:
+    """Entering a source powers WLED on even if it was off."""
+    clients = [FakeClient({"on": False, "bri": 100, "lor": 2})]
+    rpi = FakeHyperion(led={0: False})
+    coord = _coordinator(
+        clients,
+        source_clients={"rpi": rpi, "pc": FakeHyperion(led={0: False})},
+    )
+
+    await coord.async_set_source("rpi")
+
+    assert clients[0]._state["on"] is True
+    assert {"on": True} in clients[0].posts
+
+
 async def test_source_switch_does_not_overwrite_snapshot() -> None:
     """Switching between sources keeps the Free-state snapshot."""
     clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
@@ -323,6 +338,24 @@ async def test_poll_enforces_active_source() -> None:
     assert rpi.led == {0: True}
     assert pc.led == {0: False}
     assert clients[0]._state["lor"] == 0
+
+
+async def test_reselect_active_source_reenables_leddevice() -> None:
+    """Reselecting the active source repairs a stale LEDDEVICE state."""
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 0})]
+    rpi = FakeHyperion(led={0: False})
+    coord = _coordinator(
+        clients,
+        source_clients={"rpi": rpi, "pc": FakeHyperion(led={0: False})},
+    )
+    coord.active_source = "rpi"
+
+    await coord.async_set_source("rpi")
+
+    assert coord.active_source == "rpi"
+    assert rpi.ensure_calls == [[0]]
+    assert rpi.led == {0: True}
+    assert coord.source_error is None
 
 
 async def test_poll_free_disables_all_sources() -> None:

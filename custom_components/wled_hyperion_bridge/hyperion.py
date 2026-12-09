@@ -105,6 +105,7 @@ class HyperionClient:
     port: int = DEFAULT_HYPERION_PORT
     token: str | None = None
     request_timeout: float = 10.0
+    connect_timeout: float = 1.5
 
     async def async_read_led_state(
         self, instances: list[int]
@@ -181,7 +182,7 @@ class _HyperionSession:
         """Open the TCP connection and log in when a token is set."""
         host = self._client.host.strip()
         try:
-            async with asyncio.timeout(self._client.request_timeout):
+            async with asyncio.timeout(self._client.connect_timeout):
                 self._reader, self._writer = await asyncio.open_connection(
                     host, int(self._client.port)
                 )

@@ -175,12 +175,13 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
         return data
 
     async def _async_poll_sources(self) -> None:
-        """Refresh all configured source states without failing the poll."""
-        for source_id, client in self.source_clients.items():
-            if client is None:
-                continue
+        """Refresh all configured source states in parallel."""
+
+        async def _poll(source_id: str, client: HyperionClient) -> None:
             try:
-                led = await client.async_read_led_state(self._source_targets(source_id))
+                led = await client.async_read_led_state(
+                    self._source_targets(source_id)
+                )
             except HyperionAPIError as err:
                 self.source_states[source_id] = {
                     "configured": True,
@@ -202,12 +203,20 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
                         self._source_name(source_id),
                         err,
                     )
-                continue
+                return
             self.source_states[source_id] = {
                 "configured": True,
                 "reachable": True,
                 "led": led,
             }
+
+        await asyncio.gather(
+            *(
+                _poll(source_id, client)
+                for source_id, client in self.source_clients.items()
+                if client is not None
+            )
+        )
 
     async def _async_apply_source(self, source_id: str, enabled: bool) -> bool:
         """Ensure one source matches the desired LEDDEVICE state."""
@@ -274,12 +283,17 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
         """Reconcile every source and the WLED realtime gate."""
         if self.active_source not in self.sources and self.active_source != SOURCE_FREE:
             self.active_source = SOURCE_FREE
-        for source_id in self.sources:
-            if source_id == self.active_source:
-                continue
-            await self._async_apply_source(source_id, False)
+        await asyncio.gather(
+            *(
+                self._async_apply_source(source_id, False)
+                for source_id in self.sources
+                if source_id != self.active_source
+            )
+        )
         if self.active_source != SOURCE_FREE:
             await self._async_apply_source(self.active_source, True)
+            if self._source_is_ready(self.active_source):
+                await self._async_ensure_wled_on()
 
         if self.active_source == SOURCE_FREE:
             if self.source_error is not None:
@@ -302,9 +316,7 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
 
     async def _async_ensure_lor(self, value: int) -> None:
         """Set the WLED realtime gate when it differs."""
-        if not self.data:
-            return
-        if not any(
+        if self.data and not any(
             state.get("lor", LIVE_OVERRIDE_OFF) != value for state in self.data.values()
         ):
             return
@@ -318,6 +330,22 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
             )
         else:
             _LOGGER.info("Bridge %s: set lor=%s", self.name, value)
+
+    async def _async_ensure_wled_on(self) -> None:
+        """Turn WLED on when a realtime source is active."""
+        if self.data and not any(
+            state.get("on") is False for state in self.data.values()
+        ):
+            return
+        errors = await self._async_post_all({"on": True}, raise_on_error=False)
+        if errors:
+            _LOGGER.debug(
+                "Bridge %s: could not turn WLED on: %s",
+                self.name,
+                "; ".join(errors),
+            )
+        else:
+            _LOGGER.info("Bridge %s: turned WLED on", self.name)
 
     async def async_load_saved_snapshot(self) -> None:
         """Load persisted source selection and WLED snapshots."""
@@ -354,13 +382,25 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
             if target not in self.sources and target != SOURCE_FREE:
                 raise HomeAssistantError(f"Unknown realtime source: {target}")
             if target == self.active_source:
+                if target == SOURCE_FREE:
+                    return
+                # Re-apply the selection so a stale coordinator state or a
+                # Hyperion restart does not leave LEDDEVICE off.
+                try:
+                    await self._async_enable_for_transition(target)
+                except HomeAssistantError as err:
+                    self.source_error = str(err)
+                    await self._async_save_store()
+                    raise
+                self.source_error = None
+                await self._async_ensure_lor(LIVE_OVERRIDE_OFF)
+                await self._async_save_store()
+                self.async_update_listeners()
                 return
             if target == SOURCE_FREE:
                 await self._async_transition_free()
             else:
                 await self._async_transition_source(target)
-
-        await self.async_request_refresh()
 
     async def _async_transition_source(self, target: str) -> None:
         """Switch from Free or another source to the target source."""
@@ -368,11 +408,14 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
         if previous == SOURCE_FREE:
             await self._async_capture_snapshot()
 
-        errors: list[str] = []
-        for source_id in self.sources:
-            if source_id == target:
-                continue
-            errors.extend(await self._async_disable_for_transition(source_id))
+        results = await asyncio.gather(
+            *(
+                self._async_disable_for_transition(source_id)
+                for source_id in self.sources
+                if source_id != target
+            )
+        )
+        errors = [error for result in results for error in result]
         if errors:
             self.source_error = "; ".join(errors)
             await self._async_save_store()
@@ -506,6 +549,7 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
                 self._source_name(source_id),
                 changed,
             )
+        await self._async_ensure_wled_on()
 
     async def _async_save_store(self) -> None:
         """Persist the selected source and saved WLED snapshots."""

@@ -70,7 +70,8 @@ def _build_source_clients(
             host=source["host"],
             port=source["port"],
             token=source["token"],
-            request_timeout=3.0,
+            request_timeout=2.0,
+            connect_timeout=1.0,
         )
         for source in sources
     }
