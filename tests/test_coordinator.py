@@ -192,6 +192,61 @@ async def test_enter_source_turns_wled_on() -> None:
     assert {"on": True} in clients[0].posts
 
 
+async def test_enter_source_survives_wled_outage() -> None:
+    """A WLED outage must not block selecting the Hyperion source."""
+    clients = [FakeClient(WLEDConnectionError("down"))]
+    rpi = FakeHyperion(led={0: False})
+    coord = _coordinator(
+        clients,
+        source_clients={"rpi": rpi, "pc": FakeHyperion(led={0: False})},
+    )
+
+    await coord.async_set_source("rpi")
+
+    assert coord.active_source == "rpi"
+    assert rpi.led == {0: True}
+    assert coord.saved_snapshots == {}
+    assert coord.source_error is None
+
+
+async def test_enter_source_skips_wled_when_known_unreachable() -> None:
+    """A known WLED outage avoids the snapshot timeout and WLED posts."""
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    rpi = FakeHyperion(led={0: False})
+    coord = _coordinator(
+        clients,
+        source_clients={"rpi": rpi, "pc": FakeHyperion(led={0: False})},
+    )
+    coord._wled_reachable = False
+
+    await coord.async_set_source("rpi")
+
+    assert coord.active_source == "rpi"
+    assert rpi.led == {0: True}
+    assert clients[0].get_calls == 0
+    assert clients[0].posts == []
+
+
+async def test_free_skips_restore_when_wled_unreachable() -> None:
+    """Free stops the source even if WLED cannot be restored right now."""
+    clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]
+    rpi = FakeHyperion(led={0: True})
+    coord = _coordinator(
+        clients,
+        source_clients={"rpi": rpi, "pc": FakeHyperion(led={0: False})},
+        free_lock=False,
+    )
+    await coord.async_set_source("rpi")
+    clients[0].posts.clear()
+    coord._wled_reachable = False
+
+    await coord.async_set_source(SOURCE_FREE)
+
+    assert coord.active_source == SOURCE_FREE
+    assert rpi.led == {0: False}
+    assert clients[0].posts == []
+
+
 async def test_source_switch_does_not_overwrite_snapshot() -> None:
     """Switching between sources keeps the Free-state snapshot."""
     clients = [FakeClient({"on": True, "bri": 100, "lor": 2})]

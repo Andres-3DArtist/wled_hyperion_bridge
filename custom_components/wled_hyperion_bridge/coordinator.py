@@ -60,6 +60,7 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
         self.saved_snapshots: dict[str, dict[str, Any]] = {}
         self.unreachable: dict[str, str] = {}
         self._sync_lock = asyncio.Lock()
+        self._wled_reachable = True
 
         if not self.sources:
             self.sources["wled"] = {
@@ -139,6 +140,7 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
             data[device["id"]] = result
 
         self.unreachable = unreachable
+        self._wled_reachable = not unreachable
         if unreachable:
             _LOGGER.warning(
                 "Bridge %s: %d of %d WLED devices unreachable: %s",
@@ -316,6 +318,8 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
 
     async def _async_ensure_lor(self, value: int) -> None:
         """Set the WLED realtime gate when it differs."""
+        if not self._wled_reachable:
+            return
         if self.data and not any(
             state.get("lor", LIVE_OVERRIDE_OFF) != value for state in self.data.values()
         ):
@@ -333,6 +337,8 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
 
     async def _async_ensure_wled_on(self) -> None:
         """Turn WLED on when a realtime source is active."""
+        if not self._wled_reachable:
+            return
         if self.data and not any(
             state.get("on") is False for state in self.data.values()
         ):
@@ -469,7 +475,25 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
 
     async def _async_capture_snapshot(self) -> None:
         """Capture WLED state before entering a source from Free."""
-        states = await self._async_read_all()
+        states: list[dict[str, Any]] | None = None
+        if self._wled_reachable:
+            try:
+                states = await self._async_read_all()
+            except HomeAssistantError as err:
+                _LOGGER.warning(
+                    "Bridge %s: could not snapshot WLED state: %s",
+                    self.name,
+                    err,
+                )
+        if states is None:
+            if self.data and all(
+                device["id"] in self.data for device in self.devices
+            ):
+                states = [self.data[device["id"]] for device in self.devices]
+            else:
+                self.saved_snapshots = {}
+                await self._async_save_store()
+                return
         self.saved_snapshots = {
             device["id"]: build_restorable_snapshot(state)
             for device, state in zip(self.devices, states, strict=True)
@@ -563,6 +587,12 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
 
     async def _async_restore_saved_state(self) -> list[str]:
         """Restore saved WLED snapshots and return grouped errors."""
+        if not self._wled_reachable:
+            _LOGGER.debug(
+                "Bridge %s: WLED unreachable, skipping state restore",
+                self.name,
+            )
+            return []
         restore_devices: list[dict[str, Any]] = []
         restore_clients: list[WLEDClient] = []
         restore_payloads: list[dict[str, Any]] = []

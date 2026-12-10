@@ -88,8 +88,12 @@ class HyperionSourceSelect(
 
     @property
     def available(self) -> bool:
-        """Return entity availability."""
-        return self.coordinator.last_update_success
+        """Keep the selector usable while the WLED poll is failing.
+
+        A transient WLED outage must not block a source change: the
+        coordinator retries the WLED gate once the device is back.
+        """
+        return True
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
