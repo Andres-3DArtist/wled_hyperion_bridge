@@ -154,10 +154,7 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
                 ),
             )
 
-        if not data:
-            raise UpdateFailed("; ".join(unreachable.values()) or "no WLED data")
-
-        if self.saved_snapshots:
+        if data and self.saved_snapshots:
             off_ids = [
                 device_id
                 for device_id, state in data.items()
@@ -171,9 +168,17 @@ class WLEDHyperionBridgeCoordinator(DataUpdateCoordinator[dict[str, dict[str, An
                     len(off_ids),
                 )
 
-        self.data = data
+        if data:
+            self.data = data
+        # Reconcile Hyperion even while WLED is unreachable, so a source
+        # that failed to power on (or a stray source) is corrected without
+        # waiting for the WLED API to recover.
         await self._async_poll_sources()
         await self._async_enforce_active_source()
+
+        if not data:
+            raise UpdateFailed("; ".join(unreachable.values()) or "no WLED data")
+
         return data
 
     async def _async_poll_sources(self) -> None:

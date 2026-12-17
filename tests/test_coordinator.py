@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.wled_hyperion_bridge.api import WLEDConnectionError
 from custom_components.wled_hyperion_bridge.const import SOURCE_FREE
@@ -393,6 +394,25 @@ async def test_poll_enforces_active_source() -> None:
     assert rpi.led == {0: True}
     assert pc.led == {0: False}
     assert clients[0]._state["lor"] == 0
+
+
+async def test_poll_reconciles_sources_when_wled_unreachable() -> None:
+    """A WLED outage still repairs LEDDEVICE state on the sources."""
+    clients = [FakeClient(WLEDConnectionError("down"))]
+    rpi = FakeHyperion(led={0: False})
+    pc = FakeHyperion(led={0: True})
+    coord = _coordinator(
+        clients,
+        source_clients={"rpi": rpi, "pc": pc},
+    )
+    coord.active_source = "rpi"
+
+    with pytest.raises(UpdateFailed):
+        await coord._async_update_data()
+
+    assert rpi.led == {0: True}
+    assert pc.led == {0: False}
+    assert clients[0].posts == []
 
 
 async def test_reselect_active_source_reenables_leddevice() -> None:

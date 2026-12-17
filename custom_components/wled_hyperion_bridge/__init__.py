@@ -94,7 +94,13 @@ async def async_setup_entry(
     session = async_get_clientsession(hass)
     devices = devices_from_entry(entry)
     clients = [
-        WLEDClient(session=session, host=device["host"], port=device["port"])
+        # A hung WLED must not stall source changes for the 10 s default.
+        WLEDClient(
+            session=session,
+            host=device["host"],
+            port=device["port"],
+            request_timeout=5.0,
+        )
         for device in devices
     ]
     sources = sources_from_data(entry.data)
